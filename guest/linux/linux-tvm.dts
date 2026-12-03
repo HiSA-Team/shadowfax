@@ -35,10 +35,6 @@
 		};
 	};
 
-	aliases {
-		serial0 = &uart0;
-	};
-
 	chosen {
 		bootargs = "earlycon=uart8250,mmio,0x18000000 console=ttyS0,115200 rv8.mode=tvm";
 		linux,initrd-start = <0x0 0x01000000>;
@@ -54,6 +50,14 @@
 		uart0: serial@18000000 {
 			compatible = "ns16550a";
 			reg = <0x0 0x18000000 0x0 0x100>;
+			clock-frequency = <3686400>;
+			current-speed = <115200>;
+			status = "okay";
+		};
+
+		uart1: serial@18001000 {
+			compatible = "ns16550a";
+			reg = <0x0 0x18001000 0x0 0x8>;
 			clock-frequency = <3686400>;
 			current-speed = <115200>;
 			status = "okay";

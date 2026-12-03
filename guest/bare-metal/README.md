@@ -23,7 +23,7 @@ ROOT          := ../..
 LAUNCHER_NAME := example
 PAYLOAD_SRC   := guest.c
 
-include $(ROOT)/guests/bare-metal/launcher.mk
+include $(ROOT)/guest/bare-metal/launcher.mk
 ```
 
 Launchers consume staged firmware artifacts. From the repository root, prepare them before running

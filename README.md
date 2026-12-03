@@ -68,8 +68,8 @@ linker scripts, C headers and QEMU flags read those instead of re-deriving anyth
 - `shadowfax/`: M-mode firmware, static domain setup, and the OpenSBI submodule.
 - `tsm/`: trusted security monitor and TVM lifecycle implementation.
 - `common/`: SBI definitions and attestation structures shared by firmware and TSM.
-- `guests/bare-metal/`: freestanding TVM workloads, including the attestation guest.
-- `guests/linux/`: Linux TVM kernel, BusyBox, and device-tree source configurations.
+- `guest/bare-metal/`: freestanding TVM workloads, including the attestation guest.
+- `guest/linux/`: Linux TVM kernel, BusyBox, and device-tree source configurations.
 - `test/`: standalone launchers, functional tests, GDB scripts, and security scenarios.
 - `scripts/`: host setup, DICE tooling, `layout.py`, and the Linux/QEMU launcher.
 - `target/`: all generated output. `target/artifacts/` holds the firmware, TSM image and
@@ -104,7 +104,7 @@ make -C test/standalone-tvm-launcher/ run
 The standalone launcher embeds the selected guest and creates the bare-metal host image. When
 `run` starts QEMU:
 
-1. The complete `guests/bare-metal/attestation.out` ELF is embedded in the host executable's
+1. The complete `target/bare-metal/attestation.out` ELF is embedded in the host executable's
    `.guest_elf` section.
 2. QEMU loads the existing firmware, device tree, DICE input, and bare-metal host.
 3. The host uses SUPD to discover the TSM, then CoVE-H calls to donate confidential pages, create
@@ -119,21 +119,11 @@ them instead of being built implicitly.
 ## Boot Linux as a TVM guest
 
 The standalone TSM can boot a Linux kernel as a confidential VS-mode TVM.
-This path consumes an ELF kernel rather than a raw `Image`, and embeds a TVM-specific DTB and initramfs:
-
-```text
-linux/guest/vmlinux
-bin/linux-tvm.dtb
-bin/linux-tvm-initramfs.cpio.gz
-```
-
-Build those artifacts using the committed configurations and instructions in
-[`guests/linux/README.md`](guests/linux/README.md), then run:
+You provide the kernel (an ELF `vmlinux`, not a raw `Image`) and an initramfs; see
+[`guest/linux/README.md`](guest/linux/README.md) for the requirements. Then run:
 
 ```sh
-make tsm-standalone
-qemu-system-riscv64 -M virt -nographic -smp 1 -m 1G \
-    -kernel target/standalone/riscv64imac-unknown-none-elf/debug/tsm
+KERNEL_ELF=/path/to/vmlinux BASE_INITRD=/path/to/initramfs.cpio.gz scripts/boot-linux-tvm.sh
 ```
 
 The `standalone` feature is needed because, normally, the TSM behaves like a `trap-handler`

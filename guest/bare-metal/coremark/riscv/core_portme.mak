@@ -33,7 +33,7 @@ LD		= $(CC)
 AS		= $(RV_PREFIX)as
 # Flag : CFLAGS
 #	Use this flag to define compiler options. Note, you can add compiler options from the command line using XCFLAGS="other flags"
-PORT_CFLAGS = -O1 -march=rv64gc -mabi=lp64 -Wall -Wextra -mcmodel=medany -msmall-data-limit=0
+PORT_CFLAGS = -O1 -march=rv64gc -mabi=lp64d -Wall -Wextra -mcmodel=medany -msmall-data-limit=0
 FLAGS_STR = "$(PORT_CFLAGS) $(XCFLAGS) $(XLFLAGS) $(LFLAGS_END)"
 CFLAGS = $(PORT_CFLAGS) -I$(PORT_DIR) -I. -DFLAGS_STR=\"$(FLAGS_STR)\"
 #Flag : LFLAGS_END

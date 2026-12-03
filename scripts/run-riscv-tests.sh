@@ -13,7 +13,7 @@ case $PROFILE in
     *) echo "PROFILE must be debug or release, got: $PROFILE" >&2; exit 2 ;;
 esac
 BENCHMARKS=(median memcpy multiply qsort rsort)
-SUITE="$ROOT/guests/bare-metal/riscv-tests/benchmarks"
+SUITE="$ROOT/guest/bare-metal/riscv-tests/benchmarks"
 BASE_INITRD=${BASE_INITRD:-"$ROOT/target/linux-tvm-initramfs.cpio.gz"}
 KERNEL_IMAGE=${KERNEL_IMAGE:-"$ROOT/target/linux/guest/arch/riscv/boot/Image"}
 KERNEL_ELF=${KERNEL_ELF:-"$ROOT/target/linux/guest/vmlinux"}
@@ -29,7 +29,7 @@ COMMON_FLAGS=(
     -U_FORTIFY_SOURCE -DPREALLOCATE=1 -mcmodel=medany -static -std=gnu99
     -O2 -ffast-math -fno-common -fno-builtin-printf
     -fno-tree-loop-distribute-patterns -Wno-implicit-int
-    -Wno-implicit-function-declaration -mabi=lp64 -march=rv64imac -g
+    -Wno-implicit-function-declaration -march=rv64gc -mabi=lp64d -g
 )
 
 echo "Building RISC-V test benchmarks"
@@ -99,6 +99,8 @@ done
     cd "$WORK/rootfs"
     gzip -dc "$BASE_INITRD" | cpio -idmu --quiet
 )
+# Shared TVM init (BusyBox init, rcS, motd) on top of the user's base rootfs.
+cp -a "$ROOT/guest/linux/rootfs/." "$WORK/rootfs/"
 mkdir -p "$WORK/rootfs/opt/riscv-tests"
 cp "$WORK/linux/"* "$WORK/rootfs/opt/riscv-tests/"
 
@@ -145,7 +147,7 @@ taskset -c 0 qemu-system-riscv64 -M virt -m 256M -smp 1 -nographic \
     2>&1 | tee "$NATIVE_LOG" | sed -u -n 's/\r$//; /^RISCV_TEST_RUN,/p; /^RISCV_TEST_RESULT,/p'
 
 TVM_DTB="$WORK/linux-tvm-static.dtb"
-dtc -q -I dts -O dtb -o "$TVM_DTB" "$ROOT/guests/linux/linux-tvm.dts"
+dtc -q -I dts -O dtb -o "$TVM_DTB" "$ROOT/guest/linux/linux-tvm.dts"
 INITRD_START=$((0x01000000))
 INITRD_END=$((INITRD_START + $(stat -c %s "$INITRD")))
 fdtput -t x "$TVM_DTB" /chosen linux,initrd-start 0 "0x$(printf '%x' "$INITRD_START")"
@@ -163,10 +165,11 @@ TVM_STATIC_LOG="$OUT/logs/linux-tvm-static.log"
 echo "[linux-tvm-static] running all benchmarks"
 taskset -c 0 qemu-system-riscv64 -M virt -m 1G -smp 1 -nographic \
     -monitor none -no-reboot -kernel "$ROOT/target/standalone/$TARGET/$PROFILE/tsm" \
+    -device pci-serial,chardev=net0 -chardev null,id=net0 \
     2>&1 | tee "$TVM_STATIC_LOG" | sed -u -n 's/\r$//; /^RISCV_TEST_RUN,/p; /^RISCV_TEST_RESULT,/p'
 
 TVM_DTB="$WORK/linux-tvm-lazy.dtb"
-dtc -q -I dts -O dtb -o "$TVM_DTB" "$ROOT/guests/linux/linux-tvm.dts"
+dtc -q -I dts -O dtb -o "$TVM_DTB" "$ROOT/guest/linux/linux-tvm.dts"
 INITRD_START=$((0x01000000))
 INITRD_END=$((INITRD_START + $(stat -c %s "$INITRD")))
 fdtput -t x "$TVM_DTB" /chosen linux,initrd-start 0 "0x$(printf '%x' "$INITRD_START")"
@@ -184,6 +187,7 @@ TVM_LAZY_LOG="$OUT/logs/linux-tvm-lazy.log"
 echo "[linux-tvm-lazy] running all benchmarks"
 taskset -c 0 qemu-system-riscv64 -M virt -m 1G -smp 1 -nographic \
     -monitor none -no-reboot -kernel "$ROOT/target/standalone/$TARGET/$PROFILE/tsm" \
+    -device pci-serial,chardev=net0 -chardev null,id=net0 \
     2>&1 | tee "$TVM_LAZY_LOG" | sed -u -n 's/\r$//; /^RISCV_TEST_RUN,/p; /^RISCV_TEST_RESULT,/p'
 
 for log in "$NATIVE_LOG" "$TVM_STATIC_LOG" "$TVM_LAZY_LOG"; do

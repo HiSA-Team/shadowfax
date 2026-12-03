@@ -1,0 +1,57 @@
+# Standalone TSM booting a Linux TVM that requests evidence and powers off.
+# A second UART (QEMU pci-serial, 00:01.0) is exposed on a Unix socket:
+# socat - UNIX-CONNECT:$(NET_SOCK)
+
+ROOT      := ../..
+include $(ROOT)/config.mk
+
+BUILD_DIR ?= $(ROOT)/target/e2e-boot
+
+# User-provided Linux ELF and base initramfs (static BusyBox).
+KERNEL_ELF  ?= $(ROOT)/target/linux/guest/vmlinux
+BASE_INITRD ?= $(ROOT)/target/linux-tvm-initramfs.cpio.gz
+LINUX_CC    ?= riscv64-unknown-linux-gnu-gcc
+
+# Base + shared TVM init (guest/linux/rootfs) + evidence + this test's init.
+ROOTFS    := $(BUILD_DIR)/rootfs
+INITRD    := $(BUILD_DIR)/initramfs.cpio.gz
+GUEST_DTB := $(BUILD_DIR)/linux-tvm.dtb
+NET_SOCK  ?= $(abspath $(BUILD_DIR))/net.sock
+ROOTFS_FILES := $(shell find $(ROOT)/guest/linux/rootfs rootfs -type f)
+
+# The TSM places the initramfs at this guest physical address.
+INITRD_START := 0x01000000
+
+TSM := $(ROOT)/target/standalone/$(TARGET_TRIPLET)/$(PROFILE)/tsm
+
+.PHONY: all tsm run clean
+
+all: tsm
+
+$(INITRD): $(BASE_INITRD) $(ROOT)/guest/linux/evidence.c $(ROOTFS_FILES)
+	$(RM) -r $(ROOTFS)
+	mkdir -p $(ROOTFS)/usr/bin
+	gzip -dc $(BASE_INITRD) | (cd $(ROOTFS) && cpio -idmu --quiet)
+	cp -a $(ROOT)/guest/linux/rootfs/. rootfs/. $(ROOTFS)/
+	$(LINUX_CC) -static -O2 -o $(ROOTFS)/usr/bin/evidence $(ROOT)/guest/linux/evidence.c
+	cd $(ROOTFS) && find . -print0 | cpio --null -o --format=newc --quiet | gzip -9 > $(abspath $@)
+
+$(GUEST_DTB): linux-tvm.dts $(INITRD)
+	dtc -I dts -O dtb -o $@ $<
+	fdtput -t x $@ /chosen linux,initrd-start 0 $(INITRD_START)
+	fdtput -t x $@ /chosen linux,initrd-end 0 \
+		$$(printf '0x%x' $$(( $(INITRD_START) + $$(stat -c %s $(INITRD)) )))
+
+tsm: $(GUEST_DTB)
+	$(MAKE) -C $(ROOT) tsm-standalone \
+		TSM_GUEST_ELF=$(abspath $(KERNEL_ELF)) \
+		TSM_GUEST_DTB=$(abspath $(GUEST_DTB)) \
+		TSM_GUEST_INITRD=$(abspath $(INITRD))
+
+run: tsm
+	$(QEMU) -M virt -m 1G -smp 1 -nographic -no-reboot -kernel $(TSM) \
+		-device pci-serial,chardev=net0 \
+		-chardev socket,id=net0,path=$(NET_SOCK),server=on,wait=off
+
+clean:
+	$(RM) -r $(BUILD_DIR)

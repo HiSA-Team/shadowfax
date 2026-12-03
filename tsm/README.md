@@ -53,19 +53,19 @@ You can choose between a static or dynamic approach by swapping the helper funct
 
 ## Run a bare-metal guest
 
-The freestanding VS-mode workloads live in `guests/bare-metal/`. Build them from the repository
+The freestanding VS-mode workloads live in `guest/bare-metal/` and build into `target/bare-metal/`. Build them from the repository
 root, select the resulting ELF in `tsm/src/main.rs`, build the TSM, and run it directly with QEMU.
 
 ```sh
-make -C guests bare-metal
+make -C guest bare-metal
 ```
 
 ```rust
 // Point GUEST_ELF to the selected bare-metal guest.
 #[link_section = ".rodata"]
 pub static GUEST_ELF: [u8;
-    include_bytes!("../../guests/bare-metal/hellotvm.out").len()
-] = *include_bytes!("../../guests/bare-metal/hellotvm.out");
+    include_bytes!("../../target/bare-metal/hellotvm.out").len()
+] = *include_bytes!("../../target/bare-metal/hellotvm.out");
 ```
 
 ```sh
@@ -77,23 +77,15 @@ qemu-system-riscv64 -M virt -nographic -smp 1 -m 1G \
 ## Run the Linux TVM guest
 
 Linux running as a confidential TVM guest is separate from Linux running as Shadowfax's untrusted
-host. The standalone TSM currently embeds these generated inputs:
+host. The standalone TSM embeds user-provided inputs at build time, by default:
 
 ```text
-linux/guest/vmlinux
-bin/linux-tvm.dtb
-bin/linux-tvm-initramfs.cpio.gz
+target/linux/guest/vmlinux               (TSM_GUEST_ELF)
+target/linux-tvm.dtb                     (TSM_GUEST_DTB)
+target/linux-tvm-initramfs.cpio.gz       (TSM_GUEST_INITRD)
 ```
 
-The reproducible source inputs are committed under `guests/linux/`:
-
-```text
-guests/linux/kernel.config
-guests/linux/busybox.config
-guests/linux/linux-tvm.dts
-```
-
-See [`../guests/linux/README.md`](../guests/linux/README.md) for the complete build, DTB patching,
-and boot procedure. The current test entrypoint uses the lazy ELF loader, normalizes the kernel's ELF
+See [`../guest/linux/README.md`](../guest/linux/README.md) for the guest requirements and
+`scripts/boot-linux-tvm.sh` for the boot procedure. The current test entrypoint uses the lazy ELF loader, normalizes the kernel's ELF
 physical addresses into a 256 MiB guest-physical RAM region starting at `0x00200000`, and supplies the
 DTB address in the Linux boot argument register.

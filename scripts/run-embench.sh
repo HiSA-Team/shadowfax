@@ -14,8 +14,8 @@ case $PROFILE in
 esac
 CPU=0
 
-EMBENCH="$ROOT/guests/bare-metal/embench-iot"
-PORT="$ROOT/guests/bare-metal/embench"
+EMBENCH="$ROOT/guest/bare-metal/embench-iot"
+PORT="$ROOT/guest/bare-metal/embench"
 CC="$PORT/cc.sh"
 WORK=$(mktemp -d /tmp/shadowfax-embench.XXXXXX)
 trap 'rm -rf "$WORK"' EXIT
@@ -31,7 +31,7 @@ read -r _ M_UART _ _ < <(fdtget -t x "$WORK/platform.dtb" /soc/serial@10000000 r
 read -r _ M_TEST _ _ < <(fdtget -t x "$WORK/platform.dtb" /soc/test@100000 reg)
 
 CFLAGS=(-O2 -g -std=gnu17 -ffunction-sections -fdata-sections -fno-common
-    -march=rv64imafdc -mabi=lp64 -mcmodel=medany -msmall-data-limit=0 -I"$PORT")
+    -march=rv64gc -mabi=lp64d -mcmodel=medany -msmall-data-limit=0 -I"$PORT")
 
 mkdir -p "$WORK/m-mode" "$WORK/s-mode"
 $CC -c "${CFLAGS[@]}" -fno-builtin "$PORT/lib.c" -o "$WORK/lib.o"

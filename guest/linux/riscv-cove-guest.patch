@@ -1,0 +1,170 @@
+diff --git a/arch/riscv/include/asm/sbi.h b/arch/riscv/include/asm/sbi.h
+index 5725e0ca4..36b8d8cf0 100644
+--- a/arch/riscv/include/asm/sbi.h
++++ b/arch/riscv/include/asm/sbi.h
+@@ -38,6 +38,7 @@ enum sbi_ext_id {
+ 	SBI_EXT_FWFT = 0x46574654,
+ 	SBI_EXT_MPXY = 0x4D505859,
+ 	SBI_EXT_DBTR = 0x44425452,
++	SBI_EXT_COVG = 0x434F5647,
+ 
+ 	/* Experimentals extensions must lie within this range */
+ 	SBI_EXT_EXPERIMENTAL_START = 0x08000000,
+@@ -529,6 +530,10 @@ struct sbi_dbtr_id_msg {
+ 	unsigned long idx;
+ };
+ 
++enum sbi_ext_covg_fid {
++	SBI_EXT_COVG_GET_EVIDENCE = 8
++};
++
+ union sbi_dbtr_shmem_entry {
+ 	struct sbi_dbtr_data_msg data;
+ 	struct sbi_dbtr_id_msg id;
+diff --git a/drivers/virt/coco/Kconfig b/drivers/virt/coco/Kconfig
+index df1cfaf26..5781c0001 100644
+--- a/drivers/virt/coco/Kconfig
++++ b/drivers/virt/coco/Kconfig
+@@ -14,6 +14,8 @@ source "drivers/virt/coco/tdx-guest/Kconfig"
+ 
+ source "drivers/virt/coco/arm-cca-guest/Kconfig"
+ 
++source "drivers/virt/coco/riscv-cove-guest/Kconfig"
++
+ source "drivers/virt/coco/guest/Kconfig"
+ endif
+ 
+diff --git a/drivers/virt/coco/Makefile b/drivers/virt/coco/Makefile
+index cb5202191..b0341e83f 100644
+--- a/drivers/virt/coco/Makefile
++++ b/drivers/virt/coco/Makefile
+@@ -7,5 +7,6 @@ obj-$(CONFIG_ARM_PKVM_GUEST)	+= pkvm-guest/
+ obj-$(CONFIG_SEV_GUEST)		+= sev-guest/
+ obj-$(CONFIG_INTEL_TDX_GUEST)	+= tdx-guest/
+ obj-$(CONFIG_ARM_CCA_GUEST)	+= arm-cca-guest/
++obj-$(CONFIG_RISCV_COVE_GUEST)	+= riscv-cove-guest/
+ obj-$(CONFIG_TSM) 		+= tsm-core.o
+ obj-$(CONFIG_TSM_GUEST)		+= guest/
+diff --git a/drivers/virt/coco/riscv-cove-guest/Kconfig b/drivers/virt/coco/riscv-cove-guest/Kconfig
+new file mode 100644
+index 000000000..727bd92fa
+--- /dev/null
++++ b/drivers/virt/coco/riscv-cove-guest/Kconfig
+@@ -0,0 +1,10 @@
++config RISCV_COVE_GUEST
++	tristate "RISCV CoVE guest"
++	depends on RISCV
++	select TSM_REPORTS
++	help
++	  The driver provides userspace interface to request and
++	  attestation report from the TEE Security Module (TSM).
++
++	  If you choose 'M' here, this module will be called
++	  riscv-cove-guest.
+diff --git a/drivers/virt/coco/riscv-cove-guest/Makefile b/drivers/virt/coco/riscv-cove-guest/Makefile
+new file mode 100644
+index 000000000..8527575b3
+--- /dev/null
++++ b/drivers/virt/coco/riscv-cove-guest/Makefile
+@@ -0,0 +1 @@
++obj-$(CONFIG_RISCV_COVE_GUEST) += riscv-cove-guest.o
+diff --git a/drivers/virt/coco/riscv-cove-guest/riscv-cove-guest.c b/drivers/virt/coco/riscv-cove-guest/riscv-cove-guest.c
+new file mode 100644
+index 000000000..36fcb489a
+--- /dev/null
++++ b/drivers/virt/coco/riscv-cove-guest/riscv-cove-guest.c
+@@ -0,0 +1,94 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <linux/kernel.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/tsm.h>
++#include <linux/io.h>
++
++#include <asm/sbi.h>
++
++#define CERT_FORMAT_CBOR 0
++
++/**
++ * riscv_cove_report_new - Generate a new attestation token.
++ *
++ * @report: pointer to the TSM report context information.
++ * @data:  pointer to the context specific data for this module.
++ *
++ * Return:
++ * * %0        - Attestation token generated successfully.
++ * * %-EINVAL  - A parameter was not valid.
++ * * %-ENOMEM  - Out of memory.
++ */
++static int riscv_cove_report_new(struct tsm_report *report, void *data)
++{
++	void *chal __free(free_page) = (void *)get_zeroed_page(GFP_KERNEL);
++	void *out  __free(free_page) = (void *)get_zeroed_page(GFP_KERNEL);
++	struct tsm_report_desc *desc = &report->desc;
++	struct sbiret ret;
++
++	if (!chal || !out)
++		return -ENOMEM;
++
++	memcpy(chal, desc->inblob, desc->inblob_len);
++
++	/* TODO: publickey handling */
++	ret = sbi_ecall(SBI_EXT_COVG, SBI_EXT_COVG_GET_EVIDENCE,
++			0, 0,			/* no TVM public key */
++			virt_to_phys(chal),	/* challenge (64 bytes) */
++			CERT_FORMAT_CBOR,
++			virt_to_phys(out),	/* evidence output */
++			PAGE_SIZE);		/* output size */
++
++	if (ret.error) {
++		pr_err("failed to get evidence: %ld\n", ret.error);
++		return sbi_err_map_linux_errno(ret.error);
++	}
++
++	report->outblob = kvmemdup(out, ret.value, GFP_KERNEL);
++	if (!report->outblob)
++		return -ENOMEM;
++	report->outblob_len = ret.value;
++
++	return 0;
++}
++
++static const struct tsm_report_ops riscv_cove_tsm_ops = {
++	.name       = KBUILD_MODNAME,
++	.report_new = riscv_cove_report_new,
++};
++
++/**
++ * riscv_cove_guest_init - Register with the Trusted Security Module (TSM)
++ * interface.
++ *
++ * Return:
++ * * %0        - Registered successfully with the TSM interface.
++ * * %-EBUSY   - Already registered.
++ */
++static int __init riscv_cove_guest_init(void)
++{
++	int ret;
++
++	ret = tsm_report_register(&riscv_cove_tsm_ops, NULL);
++	if (ret < 0)
++		pr_err("Error %d registering with TSM\n", ret);
++
++	return ret;
++}
++module_init(riscv_cove_guest_init);
++
++/**
++ * riscv_cove_guest_exit - unregister with the Trusted Security Module (TSM)
++ * interface.
++ */
++static void __exit riscv_cove_guest_exit(void)
++{
++	tsm_report_unregister(&riscv_cove_tsm_ops);
++}
++module_exit(riscv_cove_guest_exit);
++
++MODULE_AUTHOR("Giuseppe Capasso <capassog97@gmail.com>");
++MODULE_DESCRIPTION("RISC-V CoVE Guest TSM Driver");
++MODULE_LICENSE("GPL");

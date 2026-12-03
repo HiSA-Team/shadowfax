@@ -9,7 +9,7 @@ fn stage_guest_payload(variable: &str, default: &str, output_name: &str) {
         .unwrap_or_else(|| PathBuf::from(default));
     let source = source.canonicalize().unwrap_or_else(|error| {
         panic!(
-            "failed to resolve {variable} payload {}: {error}",
+            "failed to resolve {variable} payload {}: {error} (set {variable} to your file)",
             source.display()
         )
     });
@@ -45,11 +45,12 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_STANDALONE");
 
     if standalone {
-        stage_guest_payload("TSM_GUEST_ELF", "../linux/guest/vmlinux", "guest.elf");
-        stage_guest_payload("TSM_GUEST_DTB", "../bin/linux-tvm.dtb", "guest.dtb");
+        // User-provided guest: Linux ELF, its DTB and an initramfs.
+        stage_guest_payload("TSM_GUEST_ELF", "../target/linux/guest/vmlinux", "guest.elf");
+        stage_guest_payload("TSM_GUEST_DTB", "../target/linux-tvm.dtb", "guest.dtb");
         stage_guest_payload(
             "TSM_GUEST_INITRD",
-            "../bin/linux-tvm-initramfs.cpio.gz",
+            "../target/linux-tvm-initramfs.cpio.gz",
             "guest.initrd",
         );
     }

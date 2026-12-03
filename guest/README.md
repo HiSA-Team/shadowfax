@@ -8,7 +8,7 @@ Shadowfax supports two different classes of TVM workload:
 Build the bare-metal workloads with:
 
 ```sh
-make -C guests bare-metal
+make -C guest bare-metal
 ```
 
 The Linux TVM guest is not built by the default `guests` target because it requires external Linux

@@ -2,10 +2,11 @@ ROOT       := ../..
 RV_PREFIX ?= riscv64-unknown-elf-
 include $(ROOT)/config.mk
 
-# Identify all C source files and their corresponding ELF names
+# Every output (objects, library, guest ELFs and flat images) goes in
+# GUEST_BUILD_DIR, under target/.
 C_SRCS  = $(wildcard *.c)
-BIN     = $(C_SRCS:.c=.bin)
-ELF    = $(C_SRCS:.c=.out)
+ELF     = $(addprefix $(GUEST_BUILD_DIR)/,$(C_SRCS:.c=.out))
+BIN     = $(ELF:.out=.bin)
 LIB_OBJ = $(GUEST_BUILD_DIR)/baremetal.o $(GUEST_BUILD_DIR)/baremetal_elf.o
 
 .PHONY: all clean
@@ -25,18 +26,17 @@ $(GUEST_BUILD_DIR)/baremetal_elf.o: lib/baremetal_elf.c \
 $(GUEST_LIB): $(LIB_OBJ)
 	$(AR) rcs $@ $^
 
-%.bin: %.out
+$(GUEST_BUILD_DIR)/%.bin: $(GUEST_BUILD_DIR)/%.out
 	$(OBJCOPY) -O binary $^ $@
 
-%.out: %.o vmstartup.o $(GUEST_LIB) linker.ld
+$(GUEST_BUILD_DIR)/%.out: $(GUEST_BUILD_DIR)/%.o $(GUEST_BUILD_DIR)/vmstartup.o $(GUEST_LIB) linker.ld
 	$(CC) $(LDFLAGS) -Tlinker.ld $(filter %.o %.a,$^) -o $@
 
-vmstartup.o: vmstartup.S
+$(GUEST_BUILD_DIR)/vmstartup.o: vmstartup.S | $(GUEST_BUILD_DIR)
 	$(AS) $(ASFLAGS) -c $< -o $@
 
-%.o: %.c
+$(GUEST_BUILD_DIR)/%.o: %.c | $(GUEST_BUILD_DIR)
 	$(CC) $(CFLAGS) $(GUEST_CFLAGS) -c $< -o $@
 
 clean:
 	$(RM) -r $(GUEST_BUILD_DIR)
-	$(RM) *.o *.out *.bin

@@ -20,7 +20,7 @@
 !/Cargo.toml
 !/docs
 !/Dockerfile
-!/guests
+!/guest
 !/LICENSE
 !/Makefile
 !/MULTIPLE_TSMS.md

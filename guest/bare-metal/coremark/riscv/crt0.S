@@ -42,6 +42,15 @@ _resetregs:
     mv t5, zero
     mv t6, zero
 
+    /* Enable the FPU (mstatus/sstatus.FS = Initial): the port is built for
+       rv64gc/lp64d and the timing code uses doubles. */
+    li t0, 0x2000
+#ifdef SMODE
+    csrs sstatus, t0
+#else
+    csrs mstatus, t0
+#endif
+
     /* Load stack pointer */
     la sp, __stack_top
 

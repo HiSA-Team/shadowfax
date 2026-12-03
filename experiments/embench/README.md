@@ -17,7 +17,7 @@ file under a timestamped directory.
 Initialize submodules and run:
 
 ```sh
-git submodule update --init guests/bare-metal/embench-iot
+git submodule update --init guest/bare-metal/embench-iot
 scripts/run-embench.sh 3
 ```
 
@@ -33,7 +33,7 @@ controlled comparisons of these two configurations, but they are not physical
 hardware measurements.
 
 Both modes link the same small support library from
-`guests/bare-metal/embench/`. This avoids using the toolchain's medlow C library
+`guest/bare-metal/embench/`. This avoids using the toolchain's medlow C library
 inside the M-mode image at `0x80000000`. The port also builds Embench 1.0's
 `cubic` solver with `double` instead of `long double`, avoiding medlow quad-
 precision helpers from libgcc. These choices are identical in both modes, but

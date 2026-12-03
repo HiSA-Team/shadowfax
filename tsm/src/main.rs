@@ -27,6 +27,8 @@ mod hyper;
 mod log;
 #[cfg(feature = "standalone")]
 mod standalone;
+#[cfg(feature = "standalone")]
+mod pci;
 mod trap;
 
 extern crate alloc;

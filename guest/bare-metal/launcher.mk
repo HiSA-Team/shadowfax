@@ -138,14 +138,14 @@ $(GUEST_ELF): $(PAYLOAD_OBJECT) $(BUILD_DIR)/guest_startup.o \
 		$(BUILD_DIR)/guest_startup.o $(PAYLOAD_OBJECT) $(GUEST_LDFLAGS) -o $@
 endif
 
-# A prebuilt guest from guests/bare-metal (e.g. attestation.out) is relinked
-# by its own Makefile, so a linker-script or library change cannot leave the
-# embedded image stale.
+# A prebuilt guest from guest/bare-metal (e.g. target/bare-metal/attestation.out)
+# is relinked by its own Makefile, so a linker-script or library change cannot
+# leave the embedded image stale.
 ifeq ($(strip $(PAYLOAD_SRC)),)
-ifneq ($(filter $(abspath $(GUEST_DIR))/%.out,$(abspath $(GUEST_ELF))),)
+ifneq ($(filter $(abspath $(GUEST_BUILD_DIR))/%.out,$(abspath $(GUEST_ELF))),)
 $(GUEST_ELF): $(GUEST_DIR)/$(notdir $(GUEST_ELF:.out=.c)) $(GUEST_DIR)/linker.ld \
 		$(GUEST_DIR)/vmstartup.S $(GUEST_LIB)
-	$(MAKE) -C $(GUEST_DIR) $(notdir $(GUEST_ELF))
+	$(MAKE) -C $(GUEST_DIR) $(abspath $(GUEST_ELF))
 endif
 endif
 

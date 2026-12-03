@@ -1,0 +1,14 @@
+ ▗▄▄▖▗▖ ▗▖ ▗▄▖ ▗▄▄▄   ▗▄▖ ▗▖ ▗▖▗▄▄▄▖ ▗▄▖ ▗▖  ▗▖
+▐▌   ▐▌ ▐▌▐▌ ▐▌▐▌  █ ▐▌ ▐▌▐▌ ▐▌▐▌   ▐▌ ▐▌ ▝▚▞▘ 
+ ▝▀▚▖▐▛▀▜▌▐▛▀▜▌▐▌  █ ▐▌ ▐▌▐▌ ▐▌▐▛▀▀▘▐▛▀▜▌  ▐▌  
+▗▄▄▞▘▐▌ ▐▌▐▌ ▐▌▐▙▄▄▀ ▝▚▄▞▘▐▙█▟▌▐▌   ▐▌ ▐▌▗▞▘▝▚▖
+                                               
+                                               
+                                               
+Shadowfax Linux TVM
+
+Request evidence from the TSM:
+  mkdir /sys/kernel/config/tsm/report/r0
+  dd if=/dev/urandom of=/sys/kernel/config/tsm/report/r0/inblob bs=64 count=1
+  evidence /sys/kernel/config/tsm/report/r0/outblob
+

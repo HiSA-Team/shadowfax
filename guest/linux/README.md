@@ -3,96 +3,81 @@
 This directory describes Linux running as a confidential TVM guest in VS-mode. It is distinct from
 the untrusted Linux host documented in the repository's main `SETUP.md`.
 
-The committed inputs are:
-
-- `kernel.config`: tested Linux 7.1 RISC-V configuration.
-- `busybox.config`: tested BusyBox 1.38 configuration for the initramfs.
-- `linux-tvm.dts`: minimal TVM device tree describing one CPU, 256 MiB of RAM, and the UART mapping.
-
-Generated outputs stay outside this directory:
+You provide your own kernel and root filesystem. The standalone TSM embeds them at build time from
+these default paths (override with `TSM_GUEST_ELF`, `TSM_GUEST_DTB` and `TSM_GUEST_INITRD`):
 
 ```text
-linux/guest/vmlinux
-bin/linux-tvm-initramfs.cpio.gz
-bin/linux-tvm.dtb
+target/linux/guest/vmlinux               Linux ELF (not Image)
+target/linux-tvm.dtb                     guest device tree
+target/linux-tvm-initramfs.cpio.gz       initramfs
 ```
 
-## Build the guest kernel
+The committed files are tested references:
 
-From the repository root, copy the committed configuration into an out-of-tree Linux build:
+- `kernel.config`: Linux 7.1 RISC-V configuration. Build with
+  `ARCH=riscv CROSS_COMPILE=riscv64-unknown-linux-gnu-`; it is complete for 7.1, so
+  `olddefconfig` asks nothing.
+- `busybox.config`: BusyBox 1.38 configuration, static, using the toolchain's default ABI.
+- `linux-tvm.dts`: minimal TVM device tree describing one CPU, 256 MiB of RAM and the UART mapping.
+- `riscv-cove-guest.patch`: Linux 7.1 patch adding the CoVE attestation driver (see below).
+- `evidence.c`: userspace tool that prints the evidence returned by the driver.
+- `rootfs/`: shared TVM init, copied on top of your initramfs: BusyBox init (`/init`, `etc/inittab`),
+  `etc/init.d/rcS` (mounts proc, sysfs, devtmpfs and configfs) and `etc/motd`.
+
+## Kernel requirements
+
+- `CONFIG_FPU`: the TVM CPU exposes F/D and RV64GC userspace uses them.
+- `CONFIG_SERIAL_8250`, `CONFIG_SERIAL_8250_CONSOLE`, `CONFIG_SERIAL_OF_PLATFORM`: the TVM UARTs.
+- `CONFIG_BLK_DEV_INITRD` with the matching decompressor (e.g. `CONFIG_RD_GZIP`).
+- `CONFIG_BINFMT_SCRIPT`: `etc/init.d/rcS` is a shell script.
+- `CONFIG_DEVTMPFS` and `CONFIG_CONFIGFS_FS`: mounted by `rcS`.
+
+## Run
+
+`scripts/boot-linux-tvm.sh` unpacks your initramfs, copies `rootfs/` over it (so its `/init`
+replaces the base one) and adds `/usr/bin/evidence`; the base initramfs only needs a static
+BusyBox. The benchmark scripts (`run-rv8.sh`, `run-coremark.sh`, `run-riscv-tests.sh`) start from
+the same `rootfs/`. The script then compiles `linux-tvm.dts` with the initramfs range, builds the standalone TSM and
+boots it. Outputs go in `target/boot-linux-tvm/`; the second UART is on `net.sock` there:
 
 ```sh
-PROJECT_ROOT="$PWD"
-LINUX_SRC=/path/to/linux
-LINUX_OUT="$PROJECT_ROOT/linux/guest"
-
-mkdir -p "$LINUX_OUT"
-cp guests/linux/kernel.config "$LINUX_OUT/.config"
-make -C "$LINUX_SRC" O="$LINUX_OUT" ARCH=riscv \
-    CROSS_COMPILE=riscv64-unknown-linux-gnu- olddefconfig
-make -C "$LINUX_SRC" O="$LINUX_OUT" ARCH=riscv \
-    CROSS_COMPILE=riscv64-unknown-linux-gnu- -j"$(nproc)" vmlinux
+KERNEL_ELF=/path/to/vmlinux BASE_INITRD=/path/to/initramfs.cpio.gz scripts/boot-linux-tvm.sh
 ```
 
-The configuration deliberately enables `CONFIG_FPU` because the current static userspace contains
-F/D instructions from its RV64GC runtime libraries. It also enables `CONFIG_POSIX_TIMERS`; BusyBox
-`ping` uses `setitimer(ITIMER_REAL)` to schedule packets after the first request.
+The guest gets one vCPU, RAM at GPA `0x00200000` (256 MiB), the initramfs at GPA `0x01000000` and
+a debug UART at GPA `0x18000000`. There is no PLIC, so the UARTs are polled.
 
-## Build BusyBox
+## Attestation
 
-Use the same Linux cross-toolchain and an out-of-tree BusyBox build:
+`riscv-cove-guest.patch` adds a `tsm_reports` provider (`drivers/virt/coco/riscv-cove-guest`):
+writing a 64-byte challenge to configfs and reading the report calls `COVG GET_EVIDENCE` in the TSM.
+`kernel.config` already enables it (`CONFIG_RISCV_COVE_GUEST=y`, with `CONFIG_VIRT_DRIVERS` and
+`CONFIG_CONFIGFS_FS`), so it needs the patched tree. Apply it to Linux 7.1:
 
 ```sh
-BUSYBOX_SRC=/path/to/busybox-1.38.0
-BUSYBOX_OUT="$PROJECT_ROOT/build/busybox-linux-tvm"
-ROOTFS="$PROJECT_ROOT/build/linux-tvm-rootfs"
-
-mkdir -p "$BUSYBOX_OUT" "$ROOTFS"
-cp guests/linux/busybox.config "$BUSYBOX_OUT/.config"
-make -C "$BUSYBOX_SRC" O="$BUSYBOX_OUT" \
-    CROSS_COMPILE=riscv64-unknown-linux-gnu- oldconfig
-make -C "$BUSYBOX_SRC" O="$BUSYBOX_OUT" \
-    CROSS_COMPILE=riscv64-unknown-linux-gnu- -j"$(nproc)"
-make -C "$BUSYBOX_SRC" O="$BUSYBOX_OUT" \
-    CROSS_COMPILE=riscv64-unknown-linux-gnu- CONFIG_PREFIX="$ROOTFS" install
+cd /path/to/linux && git apply /path/to/shadowfax/guest/linux/riscv-cove-guest.patch
 ```
 
-Add an executable `/init` and the required `/etc` files to `ROOTFS`, then create the archive:
+Build the kernel. `KCONFIG_CONFIG` and `O` must be absolute paths, because Kbuild resolves a
+relative `KCONFIG_CONFIG` inside the `O` directory:
 
 ```sh
-(cd "$ROOTFS" && find . -print0 | cpio --null -ov --format=newc | gzip -9) \
-    > bin/linux-tvm-initramfs.cpio.gz
+make -C /path/to/linux O=$PWD/target/linux/guest ARCH=riscv \
+    CROSS_COMPILE=riscv64-unknown-linux-gnu- KCONFIG_CONFIG=$PWD/guest/linux/kernel.config -j$(nproc)
 ```
 
-## Build the device tree
+`evidence.c` prints an evidence blob in userspace (the same CBOR parser as
+`guest/bare-metal/attestation.c`); `boot-linux-tvm.sh` installs it as `/usr/bin/evidence`.
 
-Compile the base tree, then patch the initramfs end address to match the generated archive. The TSM
-currently places the initramfs at guest physical address `0x01000000`.
+In the guest shell (`rcS` has already mounted configfs; the motd repeats these commands):
 
 ```sh
-dtc -I dts -O dtb -o bin/linux-tvm.dtb guests/linux/linux-tvm.dts
-
-INITRAMFS_START=$((0x01000000))
-INITRAMFS_SIZE=$(stat -c %s bin/linux-tvm-initramfs.cpio.gz)
-INITRAMFS_END=$((INITRAMFS_START + INITRAMFS_SIZE))
-
-fdtput -t x bin/linux-tvm.dtb /chosen linux,initrd-start \
-    0 "0x$(printf '%x' "$INITRAMFS_START")"
-fdtput -t x bin/linux-tvm.dtb /chosen linux,initrd-end \
-    0 "0x$(printf '%x' "$INITRAMFS_END")"
+mkdir /sys/kernel/config/tsm/report/r0
+dd if=/dev/urandom of=/sys/kernel/config/tsm/report/r0/inblob bs=64 count=1   # the challenge
+cat /sys/kernel/config/tsm/report/r0/provider                                 # riscv_cove_guest
+evidence /sys/kernel/config/tsm/report/r0/outblob
 ```
 
-## Boot the standalone TSM
-
-The current standalone entrypoint embeds the three artifacts above and starts the Linux TVM using
-the lazy ELF loader:
-
-```sh
-cargo build --target riscv64imac-unknown-none-elf -p tsm --features standalone
-qemu-system-riscv64 -M virt -nographic -smp 1 -m 1G \
-    -kernel target/riscv64imac-unknown-none-elf/debug/tsm
-```
-
-The tested setup provides one vCPU, guest RAM at GPA `0x00200000` with a size of 256 MiB, an initramfs
-at GPA `0x01000000`, and a UART at guest GPA `0x18000000`. It is a minimal console environment and
-does not currently describe a PLIC or a virtio network device.
+Reading `outblob` requests the evidence; the challenge appears at the start of the `tvm` payload
+(`A3 0A 58 40 <challenge>`). To request new evidence, write a new `inblob`. In standalone mode only
+the `tvm` layer is signed: there is no Shadowfax firmware to sign `platform` and `tsm`.
