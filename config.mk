@@ -12,8 +12,8 @@ OBJCOPY    = $(RV_PREFIX)objcopy
 GDB        = $(RV_PREFIX)gdb
 AR         = $(RV_PREFIX)ar
 
-ARCH ?= rv64imac_zicsr_zifencei
-ABI  ?= lp64
+ARCH ?= rv64gc
+ABI  ?= lp64d
 
 CFLAGS  = -march=$(ARCH) -mabi=$(ABI) -mcmodel=medany -Wall -Wextra \
 	-ffreestanding -fno-builtin -fno-pie -fno-stack-protector -msmall-data-limit=0

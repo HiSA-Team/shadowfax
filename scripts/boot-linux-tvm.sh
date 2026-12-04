@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boot a Linux TVM on the standalone TSM (no Shadowfax firmware).
 #
-# Adds the shared TVM init (guest/linux/rootfs) and the evidence tool to the
+# Adds the shared TVM init (guest/linux/rootfs) and attestation-client to the
 # user's base initramfs, compiles the guest device tree with the initramfs
 # range, embeds kernel + DTB + initramfs into the standalone TSM and runs it in
 # QEMU. The base initramfs only needs a static BusyBox. A second
@@ -22,9 +22,14 @@ BASE_INITRD=$(realpath "${BASE_INITRD:-$ROOT/target/linux-tvm-initramfs.cpio.gz}
 DTS=${DTS:-$ROOT/guest/linux/linux-tvm.dts}
 NET_SOCK=${NET_SOCK:-$BUILD_DIR/net.sock}
 QEMU=${QEMU:-qemu-system-riscv64}
-RV_PREFIX=${RV_PREFIX:-riscv64-unknown-linux-gnu-}
 PROFILE=${PROFILE:-debug}
 TARGET_TRIPLET=riscv64imac-unknown-none-elf
+LINUX_TARGET=riscv64gc-unknown-linux-gnu
+case $PROFILE in
+    debug) CARGO_PROFILE=() ;;
+    release) CARGO_PROFILE=(--release) ;;
+    *) echo "PROFILE must be debug or release, got: $PROFILE" >&2; exit 2 ;;
+esac
 
 # The TSM places the initramfs at this guest physical address.
 INITRD_START=0x01000000
@@ -45,10 +50,18 @@ mkdir -p "$ROOTFS"
     cd "$ROOTFS"
     gzip -dc "$BASE_INITRD" | cpio -idmu --quiet
 )
+
 # Shared TVM init (BusyBox init, rcS, motd) on top of the user's base rootfs.
 cp -a "$ROOT/guest/linux/rootfs/." "$ROOTFS/"
 mkdir -p "$ROOTFS/usr/bin"
-"${RV_PREFIX}gcc" -static -O2 -o "$ROOTFS/usr/bin/evidence" "$ROOT/guest/linux/evidence.c"
+
+# From the root, without RUSTFLAGS: .cargo/config.toml makes it a static binary.
+(
+    cd "$ROOT"
+    env -u RUSTFLAGS cargo build -p attestation-client --target "$LINUX_TARGET" "${CARGO_PROFILE[@]}"
+)
+cp "$ROOT/target/$LINUX_TARGET/$PROFILE/attestation-client" "$ROOTFS/usr/bin/attestation-client"
+
 (
     cd "$ROOTFS"
     find . -print0 | cpio --null -o --format=newc --quiet | gzip -9 >"$INITRD"

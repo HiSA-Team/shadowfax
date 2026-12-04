@@ -132,6 +132,7 @@ pub mod attestation {
         SignatureVerificationFailed,
         MalformedContext,
     }
+
     /// A Compound Device Identifier (CDI) wrapper.
     #[derive(Clone)]
     pub struct Cdi(Vec<u8>);
@@ -484,7 +485,7 @@ pub mod attestation {
             let mut bytes = Vec::new();
             // Serialize the CBOR Value to bytes
             coset::cbor::ser::into_writer(&value, &mut bytes)
-                .map_err(|e| coset::CoseError::EncodeFailed)?;
+                .map_err(|_| coset::CoseError::EncodeFailed)?;
             Ok(bytes)
         }
 
@@ -501,6 +502,49 @@ pub mod attestation {
                     (Value::Text("tvm".into()), self.tvm.clone().to_cbor_value()?,),
                 ]),
             )]))
+        }
+
+        /// Parses the CBOR produced by [`Evidence::to_bytes`] (the COVG
+        /// `GET_EVIDENCE` output): `{ 266: { "platform": .., "tsm": .., "tvm": .. } }`.
+        pub fn from_cbor(buf: &[u8]) -> Result<Evidence, coset::CoseError> {
+            use coset::CoseError::{ExtraneousData, UnexpectedItem};
+
+            let mut rest = buf;
+            let value: Value = coset::cbor::de::from_reader(&mut rest)?;
+            if !rest.is_empty() {
+                return Err(ExtraneousData);
+            }
+
+            // The envelope: a single-entry map keyed by the EAT submodule label.
+            let Value::Map(envelope) = value else {
+                return Err(UnexpectedItem("non-map", "evidence map"));
+            };
+            let [(label, submodules)] = <[_; 1]>::try_from(envelope)
+                .map_err(|_| UnexpectedItem("map", "single-entry evidence map"))?;
+            if label != Value::Integer(EAT_SUBMODULE_LABEL.into()) {
+                return Err(UnexpectedItem("label", "EAT submodule label (266)"));
+            }
+            let Value::Map(submodules) = submodules else {
+                return Err(UnexpectedItem("non-map", "submodule map"));
+            };
+
+            // One COSE_Sign1 token per layer, looked up by name.
+            let (mut platform, mut tsm, mut tvm) = (None, None, None);
+            for (name, token) in submodules {
+                let slot = match name.as_text() {
+                    Some("platform") => &mut platform,
+                    Some("tsm") => &mut tsm,
+                    Some("tvm") => &mut tvm,
+                    _ => return Err(UnexpectedItem("submodule", "platform, tsm or tvm")),
+                };
+                *slot = Some(CoseSign1::from_cbor_value(token)?);
+            }
+
+            Ok(Evidence {
+                platform: platform.ok_or(UnexpectedItem("nothing", "platform token"))?,
+                tsm: tsm.ok_or(UnexpectedItem("nothing", "tsm token"))?,
+                tvm: tvm.ok_or(UnexpectedItem("nothing", "tvm token"))?,
+            })
         }
     }
 
@@ -573,6 +617,28 @@ pub mod attestation {
             };
             assert_eq!(submodules.len(), 3);
         }
+
+        #[test]
+        fn evidence_round_trips_through_cbor() {
+            let context = TsmAttestationContext {
+                cdi: Cdi(alloc::vec![0x5a; CDI_LENGTH]),
+                platform_token: CoseSign1::default(),
+                token: CoseSign1::default(),
+            }
+            .compute_next(b"measured launch");
+            let encoded = context
+                .get_evidence(b"measurement", &[0xa5; 64])
+                .to_bytes()
+                .unwrap();
+
+            let decoded = Evidence::from_cbor(&encoded).unwrap();
+            assert_eq!(decoded.to_bytes().unwrap(), encoded);
+
+            assert!(Evidence::from_cbor(&encoded[..encoded.len() - 1]).is_err());
+            let mut trailing = encoded.clone();
+            trailing.push(0);
+            assert!(Evidence::from_cbor(&trailing).is_err());
+        }
     }
 
     #[derive(Debug, Clone)]
@@ -634,7 +700,6 @@ pub mod attestation {
             let key_bytes = Value::Bytes(self.tsm_public_key.clone());
 
             builder = builder.private_claim(TSM_PUBLIC_KEY_LABEL, key_bytes);
-
             builder = builder.private_claim(PLATFORM_SW_COMPONENTS_LABEL, sw_components_array);
 
             builder.build()

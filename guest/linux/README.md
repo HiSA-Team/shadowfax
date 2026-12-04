@@ -20,7 +20,8 @@ The committed files are tested references:
 - `busybox.config`: BusyBox 1.38 configuration, static, using the toolchain's default ABI.
 - `linux-tvm.dts`: minimal TVM device tree describing one CPU, 256 MiB of RAM and the UART mapping.
 - `riscv-cove-guest.patch`: Linux 7.1 patch adding the CoVE attestation driver (see below).
-- `evidence.c`: userspace tool that prints the evidence returned by the driver.
+- `evidence.c`: minimal C tool that prints the evidence returned by the driver (used by `test/e2e-boot`).
+- `attestation-client/`: Rust CLI for attestation in the guest (`dump-evidence` prints an evidence file).
 - `rootfs/`: shared TVM init, copied on top of your initramfs: BusyBox init (`/init`, `etc/inittab`),
   `etc/init.d/rcS` (mounts proc, sysfs, devtmpfs and configfs) and `etc/motd`.
 
@@ -35,7 +36,7 @@ The committed files are tested references:
 ## Run
 
 `scripts/boot-linux-tvm.sh` unpacks your initramfs, copies `rootfs/` over it (so its `/init`
-replaces the base one) and adds `/usr/bin/evidence`; the base initramfs only needs a static
+replaces the base one) and adds `/usr/bin/attestation-client`; the base initramfs only needs a static
 BusyBox. The benchmark scripts (`run-rv8.sh`, `run-coremark.sh`, `run-riscv-tests.sh`) start from
 the same `rootfs/`. The script then compiles `linux-tvm.dts` with the initramfs range, builds the standalone TSM and
 boots it. Outputs go in `target/boot-linux-tvm/`; the second UART is on `net.sock` there:
@@ -66,8 +67,8 @@ make -C /path/to/linux O=$PWD/target/linux/guest ARCH=riscv \
     CROSS_COMPILE=riscv64-unknown-linux-gnu- KCONFIG_CONFIG=$PWD/guest/linux/kernel.config -j$(nproc)
 ```
 
-`evidence.c` prints an evidence blob in userspace (the same CBOR parser as
-`guest/bare-metal/attestation.c`); `boot-linux-tvm.sh` installs it as `/usr/bin/evidence`.
+`attestation-client` is built for `riscv64gc-unknown-linux-gnu` (static, see `.cargo/config.toml`);
+`boot-linux-tvm.sh` installs it as `/usr/bin/attestation-client`.
 
 In the guest shell (`rcS` has already mounted configfs; the motd repeats these commands):
 
@@ -75,7 +76,7 @@ In the guest shell (`rcS` has already mounted configfs; the motd repeats these c
 mkdir /sys/kernel/config/tsm/report/r0
 dd if=/dev/urandom of=/sys/kernel/config/tsm/report/r0/inblob bs=64 count=1   # the challenge
 cat /sys/kernel/config/tsm/report/r0/provider                                 # riscv_cove_guest
-evidence /sys/kernel/config/tsm/report/r0/outblob
+attestation-client dump-evidence -i /sys/kernel/config/tsm/report/r0/outblob
 ```
 
 Reading `outblob` requests the evidence; the challenge appears at the start of the `tvm` payload

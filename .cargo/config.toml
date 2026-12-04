@@ -1,0 +1,5 @@
+# Linux userspace for the TVM (guest/linux/attestation-client): static, so it
+# runs from the initramfs without shared libraries.
+[target.riscv64gc-unknown-linux-gnu]
+linker = "riscv64-unknown-linux-gnu-gcc"
+rustflags = ["-C", "target-feature=+crt-static"]

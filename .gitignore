@@ -16,6 +16,7 @@
 !/.pre-commit-config.yaml
 !/common
 !/config.mk
+!/.cargo
 !/Cargo.lock
 !/Cargo.toml
 !/docs
