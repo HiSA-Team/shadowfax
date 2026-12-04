@@ -70,10 +70,10 @@ index 000000000..8527575b3
 +obj-$(CONFIG_RISCV_COVE_GUEST) += riscv-cove-guest.o
 diff --git a/drivers/virt/coco/riscv-cove-guest/riscv-cove-guest.c b/drivers/virt/coco/riscv-cove-guest/riscv-cove-guest.c
 new file mode 100644
-index 000000000..36fcb489a
+index 000000000..1de598bd8
 --- /dev/null
 +++ b/drivers/virt/coco/riscv-cove-guest/riscv-cove-guest.c
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,100 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include <linux/kernel.h>
 +#include <linux/mm.h>
@@ -84,7 +84,9 @@ index 000000000..36fcb489a
 +
 +#include <asm/sbi.h>
 +
-+#define CERT_FORMAT_CBOR 0
++#define CERT_FORMAT_CBOR	 0
++#define PUBKEY_SIZE		32
++#define NONCE_SIZE		32
 +
 +/**
 + * riscv_cove_report_new - Generate a new attestation token.
@@ -107,13 +109,15 @@ index 000000000..36fcb489a
 +	if (!chal || !out)
 +		return -ENOMEM;
 +
++	if (desc->inblob_len != PUBKEY_SIZE + NONCE_SIZE)
++		return -EINVAL;
++
 +	memcpy(chal, desc->inblob, desc->inblob_len);
 +
-+	/* TODO: publickey handling */
 +	ret = sbi_ecall(SBI_EXT_COVG, SBI_EXT_COVG_GET_EVIDENCE,
-+			0, 0,			/* no TVM public key */
-+			virt_to_phys(chal),	/* challenge (64 bytes) */
-+			CERT_FORMAT_CBOR,
++			virt_to_phys(chal),     /* Pubkey */
++			PUBKEY_SIZE,
++			virt_to_phys((void *) (chal + PUBKEY_SIZE)),	 /* challenge: nonce + 32 zero bytes */			CERT_FORMAT_CBOR,
 +			virt_to_phys(out),	/* evidence output */
 +			PAGE_SIZE);		/* output size */
 +
@@ -123,8 +127,10 @@ index 000000000..36fcb489a
 +	}
 +
 +	report->outblob = kvmemdup(out, ret.value, GFP_KERNEL);
++
 +	if (!report->outblob)
 +		return -ENOMEM;
++
 +	report->outblob_len = ret.value;
 +
 +	return 0;

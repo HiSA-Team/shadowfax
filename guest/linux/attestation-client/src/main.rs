@@ -58,13 +58,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>>{
                 _ => {}
             }
 
-            let mut nonce = [0u8; 64];
+            // TODO: the TVM's X25519 public key; zero until the key exchange exists.
+            let public = [0u8; 32];
+
+            let mut nonce = [0u8; 32];
             File::open("/dev/urandom")?.read_exact(&mut nonce)?;
 
             // inblob is write-only, and configfs takes the data when it is closed.
             {
+                let mut content = [0u8; 64];
+                content[0..32].copy_from_slice(&public);
+                content[32..].copy_from_slice(&nonce);
                 let mut inblob = OpenOptions::new().write(true).open(report.join("inblob"))?;
-                inblob.write_all(&nonce)?;
+                inblob.write_all(&content)?;
             }
 
             // Reading outblob is what requests the evidence from the TSM.

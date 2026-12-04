@@ -195,6 +195,11 @@ int cbor_skip(uint8_t **cursor, uint8_t *end) {
 __attribute__((aligned(PAGE_SIZE)))
 static uint8_t CHALLENGE[64];
 
+// TVM public key for GET_EVIDENCE (X25519, 32 bytes). Zero until the guest
+// generates a real key pair.
+__attribute__((aligned(PAGE_SIZE)))
+static uint8_t PUB_KEY[32];
+
 __attribute__((aligned(PAGE_SIZE)))
 static uint8_t CERT_BUFFER[4096]; // 4KB should be enough for 3 certificates
 
@@ -333,8 +338,8 @@ int main(void) {
     for (int i = 0; i < sizeof(CERT_BUFFER); i++) CERT_BUFFER[i] = 0;
 
     // 3. Call Hypervisor (SBI)
-    unsigned long pub_key_addr = 0;
-    unsigned long pub_key_size = 0;
+    unsigned long pub_key_addr = (unsigned long)PUB_KEY;
+    unsigned long pub_key_size = sizeof(PUB_KEY);
 
     print_str("[GUEST] Invoking SBI_COVG_GET_EVIDENCE...\n");
 
@@ -351,7 +356,8 @@ int main(void) {
 
     // 4. Handle Result
     if (ret.error != 0) {
-        print_str("[GUEST] SBI Call Failed! Error: ");
+        // scripts/run-tests.sh fails the test on a "[TAG] FAIL" line.
+        print_str("[GUEST] FAIL: SBI_COVG_GET_EVIDENCE error ");
         print_uint(ret.error); // Usually prints as unsigned, so -1 looks huge
         print_str("\n");
     } else {

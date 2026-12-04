@@ -4,8 +4,22 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-coset = { version = "0.4.0", default-features = false }
-ed25519-compact = { version = "2.2.0", default-features = false }
+coset = { version = "0.4.2", default-features = false }
+ed25519-dalek = { version = "3.0.0", default-features = false }
 hkdf = { version = "0.12.4", default-features = false }
 linked_list_allocator = "0.10.5"
+postcard = { version = "1.1", default-features = false, features = ["alloc"], optional = true }
+serde = { version = "1.0", default-features = false, features = ["derive"], optional = true }
 sha2 = { version = "0.10.9", default-features = false }
+x25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"], optional = true }
+
+[features]
+# X25519 keys for the TVM <-> verifier key exchange. Off for the firmware/TSM,
+# which only copy the 32-byte public key into the evidence.
+x25519 = ["dep:x25519-dalek", "x25519-dalek/static_secrets"]
+# Key generation from the OS RNG (Linux userspace).
+getrandom = ["x25519", "x25519-dalek/getrandom"]
+# TVM <-> verifier messages over the NET UART (postcard, COBS-framed).
+protocol = ["dep:serde", "dep:postcard"]
+# Linux userspace: std-only helpers (protocol::send/receive).
+std = ["protocol", "postcard/use-std", "coset/std"]

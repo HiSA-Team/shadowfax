@@ -877,9 +877,9 @@ impl Tvm {
             lazy_state: None,
         }
     }
-    pub fn get_evidence(&self, challenge: &[u8]) -> Evidence {
+    pub fn get_evidence(&self, pubkey: &[u8; 32], challenge: &[u8]) -> Evidence {
         self.attestation_context
-            .get_evidence(&self.measure, challenge)
+            .get_evidence(&self.measure, challenge, pubkey)
     }
 
     pub(crate) fn contains_gpa_range(&self, start: usize, end: usize) -> bool {

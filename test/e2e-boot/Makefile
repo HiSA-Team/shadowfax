@@ -10,9 +10,8 @@ BUILD_DIR ?= $(ROOT)/target/e2e-boot
 # User-provided Linux ELF and base initramfs (static BusyBox).
 KERNEL_ELF  ?= $(ROOT)/target/linux/guest/vmlinux
 BASE_INITRD ?= $(ROOT)/target/linux-tvm-initramfs.cpio.gz
-LINUX_CC    ?= riscv64-unknown-linux-gnu-gcc
 
-# Base + shared TVM init (guest/linux/rootfs) + evidence + this test's init.
+# Base + shared TVM init (guest/linux/rootfs) + attestation-client + this test's init.
 ROOTFS    := $(BUILD_DIR)/rootfs
 INITRD    := $(BUILD_DIR)/initramfs.cpio.gz
 GUEST_DTB := $(BUILD_DIR)/linux-tvm.dtb
@@ -24,16 +23,25 @@ INITRD_START := 0x01000000
 
 TSM := $(ROOT)/target/standalone/$(TARGET_TRIPLET)/$(PROFILE)/tsm
 
-.PHONY: all tsm run clean
+LINUX_TARGET := riscv64gc-unknown-linux-gnu
+CLIENT       := $(ROOT)/target/$(LINUX_TARGET)/$(PROFILE)/attestation-client
+
+.PHONY: all tsm run clean FORCE
 
 all: tsm
 
-$(INITRD): $(BASE_INITRD) $(ROOT)/guest/linux/evidence.c $(ROOTFS_FILES)
+# cargo decides whether to rebuild; an unchanged binary keeps its timestamp.
+# From the root, without RUSTFLAGS: .cargo/config.toml makes it a static binary.
+$(CLIENT): FORCE
+	cd $(ROOT) && env -u RUSTFLAGS cargo build -p attestation-client \
+		--target $(LINUX_TARGET) $(if $(filter release,$(PROFILE)),--release)
+
+$(INITRD): $(BASE_INITRD) $(CLIENT) $(ROOTFS_FILES)
 	$(RM) -r $(ROOTFS)
 	mkdir -p $(ROOTFS)/usr/bin
 	gzip -dc $(BASE_INITRD) | (cd $(ROOTFS) && cpio -idmu --quiet)
 	cp -a $(ROOT)/guest/linux/rootfs/. rootfs/. $(ROOTFS)/
-	$(LINUX_CC) -static -O2 -o $(ROOTFS)/usr/bin/evidence $(ROOT)/guest/linux/evidence.c
+	cp $(CLIENT) $(ROOTFS)/usr/bin/attestation-client
 	cd $(ROOTFS) && find . -print0 | cpio --null -o --format=newc --quiet | gzip -9 > $(abspath $@)
 
 $(GUEST_DTB): linux-tvm.dts $(INITRD)

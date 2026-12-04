@@ -1,4 +1,90 @@
-#![no_std]
+// no_std for the firmware and TSM; the `std` feature adds helpers for Linux
+// userspace (verifier, attestation-client).
+#![cfg_attr(not(feature = "std"), no_std)]
+
+// Callers use coset's types (CoseSign1, ClaimsSet, Value) directly.
+pub use coset;
+
+/// X25519 key exchange between the TVM and the verifier.
+#[cfg(feature = "x25519")]
+pub mod keys {
+    pub use x25519_dalek::{EphemeralSecret, PublicKey, SharedSecret, StaticSecret};
+}
+
+/// Messages between the TVM and the verifier. Each frame is a postcard-encoded
+/// `Message` in COBS: it ends with the only 0x00 byte, so a reader can resync.
+#[cfg(feature = "protocol")]
+pub mod protocol {
+    extern crate alloc;
+    use alloc::vec::Vec;
+
+    #[derive(serde::Serialize, serde::Deserialize, Debug)]
+    pub enum Message {
+        Hello,
+        Nonce([u8; 32]),
+        Evidence(Vec<u8>), // raw CBOR from the TSM, untouched
+        Result { verifier_pub: [u8; 32], secret: Vec<u8> },
+        Error(u8),
+    }
+
+    /// One frame, ready to write: COBS-encoded, terminated by 0x00.
+    pub fn encode(message: &Message) -> Result<Vec<u8>, postcard::Error> {
+        postcard::to_allocvec_cobs(message)
+    }
+
+    /// Decodes one frame read up to and including its 0x00 (decoded in place).
+    pub fn decode(frame: &mut [u8]) -> Result<Message, postcard::Error> {
+        postcard::from_bytes_cobs(frame)
+    }
+
+    /// Writes one frame to a socket or tty.
+    #[cfg(feature = "std")]
+    pub fn send(w: &mut impl std::io::Write, message: &Message) -> std::io::Result<()> {
+        let frame = encode(message).map_err(std::io::Error::other)?;
+        w.write_all(&frame)
+    }
+
+    /// Reads one frame (blocking) from a socket or tty.
+    #[cfg(feature = "std")]
+    pub fn receive(r: &mut impl std::io::BufRead) -> std::io::Result<Message> {
+        let mut frame = Vec::new();
+        r.read_until(0, &mut frame)?;
+        if frame.is_empty() {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        decode(&mut frame).map_err(std::io::Error::other)
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn frame_round_trips_and_has_a_single_terminator() {
+            let message = Message::Evidence(alloc::vec![0, 1, 0, 2]);
+            let mut frame = encode(&message).unwrap();
+            assert_eq!(frame.iter().filter(|&&b| b == 0).count(), 1);
+            assert_eq!(frame.last(), Some(&0));
+            let Message::Evidence(bytes) = decode(&mut frame).unwrap() else {
+                panic!("wrong message");
+            };
+            assert_eq!(bytes, [0, 1, 0, 2]);
+        }
+
+        #[cfg(feature = "std")]
+        #[test]
+        fn send_then_receive_two_frames() {
+            let mut wire = Vec::new();
+            send(&mut wire, &Message::Hello).unwrap();
+            send(&mut wire, &Message::Nonce([7; 32])).unwrap();
+
+            let mut reader = std::io::Cursor::new(wire);
+            assert!(matches!(receive(&mut reader).unwrap(), Message::Hello));
+            assert!(matches!(receive(&mut reader).unwrap(), Message::Nonce([7, ..])));
+            let eof = receive(&mut reader).unwrap_err();
+            assert_eq!(eof.kind(), std::io::ErrorKind::UnexpectedEof);
+        }
+    }
+}
 
 pub mod sbi {
     // Standrd SBI constants
@@ -101,7 +187,7 @@ pub mod attestation {
         cwt::{self, ClaimsSet, ClaimsSetBuilder},
         iana::{self, Algorithm},
     };
-    use ed25519_compact::{KeyPair, PublicKey, Seed, Signature};
+    use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
     use sha2::Sha512;
 
     const CDI_LENGTH: usize = 32;
@@ -114,15 +200,16 @@ pub mod attestation {
         0xCD, 0x2B, 0x0B, 0x3B,
     ];
 
-    const PROFILE_LABEL: i64 = 265;
-    const PLATFORM_PUBLIC_KEY_LABEL: i64 = -70_000;
-    const MANUFACTURER_ID_LABEL: i64 = -70_001;
-    const PLATFORM_STATE_LABEL: i64 = -70_002;
-    const PLATFORM_SW_COMPONENTS_LABEL: i64 = -70_003;
-    const TSM_PUBLIC_KEY_LABEL: i64 = -70_004;
-    const TVM_PUBLIC_KEY_LABEL: i64 = -70_005;
-    const TVM_INITIAL_MEASUREMENT_LABEL: i64 = -70_006;
-    const EAT_SUBMODULE_LABEL: i64 = 266;
+    // Claim labels in the token payloads (see `claims` / `private_claim`).
+    pub const PROFILE_LABEL: i64 = 265;
+    pub const PLATFORM_PUBLIC_KEY_LABEL: i64 = -70_000;
+    pub const MANUFACTURER_ID_LABEL: i64 = -70_001;
+    pub const PLATFORM_STATE_LABEL: i64 = -70_002;
+    pub const PLATFORM_SW_COMPONENTS_LABEL: i64 = -70_003;
+    pub const TSM_PUBLIC_KEY_LABEL: i64 = -70_004;
+    pub const TVM_PUBLIC_KEY_LABEL: i64 = -70_005;
+    pub const TVM_INITIAL_MEASUREMENT_LABEL: i64 = -70_006;
+    pub const EAT_SUBMODULE_LABEL: i64 = 266;
 
     #[derive(Debug)]
     pub enum AttestationError {
@@ -159,14 +246,13 @@ pub mod attestation {
             Cdi(okm.to_vec())
         }
         /// Derive an Ed25519 keypair from this CDI.
-        fn derive_keys(&self) -> KeyPair {
+        fn derive_keys(&self) -> SigningKey {
             let mut seed = [0u8; CDI_LENGTH];
             // HKDF(salt=ASYM_SALT, input_key_material=this CDI)
             hkdf::Hkdf::<Sha512>::new(Some(&ASYM_SALT), &self.0)
                 .expand(b"Key Pair", &mut seed)
                 .expect("HKDF for key seed");
-            let seed = Seed::from_slice(&seed).unwrap();
-            KeyPair::from_seed(seed)
+            SigningKey::from_bytes(&seed)
         }
     }
 
@@ -199,7 +285,7 @@ pub mod attestation {
             // Derive TSM CDI from Platform CDI and TSM measurement
             let next_cdi = self.cdi.derive_next(measurement);
             let tsm_public_key = {
-                let pkey = next_cdi.derive_keys().pk;
+                let pkey = next_cdi.derive_keys().verifying_key().to_bytes();
                 CoseKeyBuilder::new_okp_key()
                     .algorithm(Algorithm::EdDSA)
                     .param(-2, coset::cbor::Value::Bytes(pkey.to_vec()))
@@ -225,7 +311,7 @@ pub mod attestation {
             };
 
             // Sign the TSM token payload with Platform's derived key
-            let signing_key = self.cdi.derive_keys().sk;
+            let signing_key = self.cdi.derive_keys();
 
             let protected = HeaderBuilder::new()
                 .algorithm(iana::Algorithm::EdDSA)
@@ -241,7 +327,7 @@ pub mod attestation {
                         .to_vec()
                         .unwrap(),
                 )
-                .create_signature(b"", |data| signing_key.sign(data, None).to_vec())
+                .create_signature(b"", |data| signing_key.sign(data).to_bytes().to_vec())
                 .build();
 
             TsmAttestationContext {
@@ -428,16 +514,25 @@ pub mod attestation {
         }
 
         /// Returns the platform, TSM, and TVM tokens packaged into an `Evidence`.
-        pub fn get_evidence(&self, tvm_measurement: &[u8], challenge: &[u8]) -> Evidence {
-            // The TVM token carries the key that identifies this TVM together with
-            // the caller's freshness challenge and the finalized measurement.
-            let tvm_key = self.cdi.derive_keys();
+        pub fn get_evidence(
+            &self,
+            tvm_measurement: &[u8],
+            challenge: &[u8],
+            tvm_pubkey: &[u8; 32],
+        ) -> Evidence {
+            // The TVM token carries the guest's X25519 public key (from COVG
+            // GET_EVIDENCE) with the freshness challenge and the measurement.
+            // The verifier encrypts the secret to this key.
             let tvm_public_key = CoseKeyBuilder::new_okp_key()
-                .algorithm(Algorithm::EdDSA)
-                .param(-2, Value::Bytes(tvm_key.pk.to_vec()))
+                .param(
+                    iana::OkpKeyParameter::Crv as i64,
+                    Value::from(iana::EllipticCurve::X25519 as i64),
+                )
+                .param(iana::OkpKeyParameter::X as i64, Value::Bytes(tvm_pubkey.to_vec()))
                 .build()
                 .to_vec()
                 .unwrap();
+
             let tvm_claims = ClaimsSetBuilder::new()
                 .claim(iana::CwtClaimName::Nonce, Value::Bytes(challenge.to_vec()))
                 .private_claim(TVM_PUBLIC_KEY_LABEL, Value::Bytes(tvm_public_key))
@@ -446,10 +541,10 @@ pub mod attestation {
                     Value::Bytes(tvm_measurement.to_vec()),
                 )
                 .build();
+
             let tvm_payload = tvm_claims.to_cbor_value().unwrap().to_vec().unwrap();
 
-            // The TSM attests the TVM. The TVM-derived key remains an
-            // identity claim, but must not self-sign its evidence.
+            // The TSM attests the TVM: it signs the token with its own key.
             let tsm_key = self.tsm_cdi.derive_keys();
             let protected = HeaderBuilder::new()
                 .algorithm(iana::Algorithm::EdDSA)
@@ -458,7 +553,7 @@ pub mod attestation {
             let tvm_token = CoseSign1Builder::new()
                 .protected(protected)
                 .payload(tvm_payload)
-                .create_signature(&[], |m| tsm_key.sk.sign(m, None).to_vec())
+                .create_signature(&[], |m| tsm_key.sign(m).to_bytes().to_vec())
                 .build();
 
             // Compose riscv-cove-token (submodule map) with platform/tsm/tvm tokens
@@ -548,16 +643,49 @@ pub mod attestation {
         }
     }
 
+    /// Decodes a token's payload into its claims. Verify the token's signature
+    /// first: only then are the claims trustworthy.
+    pub fn claims(token: &CoseSign1) -> Result<ClaimsSet, coset::CoseError> {
+        let payload = token
+            .payload
+            .as_deref()
+            .ok_or(coset::CoseError::UnexpectedItem("null", "token payload"))?;
+        ClaimsSet::from_slice(payload)
+    }
+
+    /// The value of a private (negative-label) claim, e.g. `TVM_INITIAL_MEASUREMENT_LABEL`.
+    pub fn private_claim(claims: &ClaimsSet, label: i64) -> Option<&Value> {
+        claims
+            .rest
+            .iter()
+            .find(|(name, _)| *name == cwt::ClaimName::PrivateUse(label))
+            .map(|(_, value)| value)
+    }
+
+    /// The `nonce` claim (CWT label 10) of the tvm token: the challenge the
+    /// guest passed to GET_EVIDENCE.
+    pub fn nonce(claims: &ClaimsSet) -> Option<&Vec<u8>> {
+        let label = cwt::ClaimName::Assigned(iana::CwtClaimName::Nonce);
+        claims
+            .rest
+            .iter()
+            .find(|(name, _)| *name == label)
+            .and_then(|(_, value)| value.as_bytes())
+    }
+
     /// Verify a COSE_Sign1 token using an external Ed25519 public key bytes.
     ///
     /// Uses `CoseSign1::verify_signature` to obtain (sig, data) and performs Ed25519 verification.
-    fn verify_cose_signature(
+    pub fn verify_cose_signature(
         token: &CoseSign1,
         parent_pubkey: &[u8],
     ) -> Result<(), AttestationError> {
         // Convert public key
-        let pk =
-            PublicKey::from_slice(parent_pubkey).map_err(|_| AttestationError::InvalidPublicKey)?;
+        let pk = parent_pubkey
+            .try_into()
+            .ok()
+            .and_then(|bytes| VerifyingKey::from_bytes(bytes).ok())
+            .ok_or(AttestationError::InvalidPublicKey)?;
 
         // Use coset's verify_signature helper which supplies the payload to be verified.
         // The closure must return Result<(), E> where E is the underlying verification error type.
@@ -565,7 +693,7 @@ pub mod attestation {
             // Convert signature to ed25519 type
             let sig =
                 Signature::from_slice(sig).map_err(|_| AttestationError::InvalidSignatureFormat)?;
-            pk.verify(data, &sig)
+            pk.verify_strict(data, &sig)
                 .map_err(|_| AttestationError::SignatureVerificationFailed)
         })
     }
@@ -596,14 +724,28 @@ pub mod attestation {
                 token: CoseSign1::default(),
             }
             .compute_next(b"measured launch");
-            let evidence = context.get_evidence(b"measurement", &[0xa5; 64]);
+            let evidence = context.get_evidence(b"measurement", &[0xa5; 64], &[0x11; 32]);
 
-            let tsm_public_key = tsm_cdi.derive_keys().pk;
+            let tsm_public_key = tsm_cdi.derive_keys().verifying_key();
             assert!(verify_cose_signature(&evidence.tvm, tsm_public_key.as_ref()).is_ok());
             assert!(
-                verify_cose_signature(&evidence.tvm, context.cdi.derive_keys().pk.as_ref())
+                verify_cose_signature(&evidence.tvm, context.cdi.derive_keys().verifying_key().as_bytes())
                     .is_err()
             );
+
+            // The tvm token carries the guest key as an X25519 COSE_Key.
+            let claims = claims(&evidence.tvm).unwrap();
+            let key = private_claim(&claims, TVM_PUBLIC_KEY_LABEL).unwrap();
+            let key = coset::CoseKey::from_slice(key.as_bytes().unwrap()).unwrap();
+            assert_eq!(nonce(&claims), Some(&alloc::vec![0xa5; 64]));
+            assert_eq!(
+                private_claim(&claims, TVM_INITIAL_MEASUREMENT_LABEL).and_then(Value::as_bytes),
+                Some(&b"measurement".to_vec())
+            );
+            assert!(key.params.contains(&(
+                coset::Label::Int(iana::OkpKeyParameter::X as i64),
+                Value::Bytes(alloc::vec![0x11; 32]),
+            )));
 
             let encoded = evidence.to_bytes().unwrap();
             let decoded: Value = coset::cbor::from_reader(encoded.as_slice()).unwrap();
@@ -627,7 +769,7 @@ pub mod attestation {
             }
             .compute_next(b"measured launch");
             let encoded = context
-                .get_evidence(b"measurement", &[0xa5; 64])
+                .get_evidence(b"measurement", &[0xa5; 64], &[0x11; 32])
                 .to_bytes()
                 .unwrap();
 

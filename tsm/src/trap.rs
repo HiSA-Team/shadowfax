@@ -433,8 +433,8 @@ fn handle_covg(fid: usize, args: &[usize; 6]) -> SbiRet {
 }
 
 fn handle_covg_get_evidence(
-    _pub_key_addr: usize,
-    _pub_key_size: usize,
+    pub_key_addr: usize,
+    pub_key_size: usize,
     challenge_addr: usize,
     cert_format: usize,
     cert_addr_out: usize,
@@ -442,14 +442,19 @@ fn handle_covg_get_evidence(
 ) -> SbiRet {
     // The existing guest ABI uses zero for the CBOR format. Keep that
     // compatibility behavior and reject all other formats.
-    if cert_format != 0 {
+    if cert_format != 0  || pub_key_size != 32 {
         return SbiRet { a0: -1, a1: 0 };
     }
 
     let hgatp_val = crate::h_extension::csrs::hgatp::read().bits();
     let root_pt = ((hgatp_val & 0xFF_FFFF_FFFF_F) << 12) as usize;
 
-    let mut challenge = [0u8; 64];
+    let mut pubkey = [0u8; 32];
+    if read_guest_memory(root_pt, pub_key_addr, &mut pubkey).is_err() {
+        return SbiRet { a0: -1, a1: 0 }; // Fault or Boundary Error
+    }
+
+    let mut challenge = [0u8; 32];
     if read_guest_memory(root_pt, challenge_addr, &mut challenge).is_err() {
         return SbiRet { a0: -1, a1: 0 }; // Fault or Boundary Error
     }
@@ -466,7 +471,7 @@ fn handle_covg_get_evidence(
             None => return SbiRet { a0: -1, a1: 0 },
         };
 
-        let evidence = tvm.get_evidence(&challenge);
+        let evidence = tvm.get_evidence(&pubkey, &challenge);
         match evidence.to_bytes() {
             Ok(encoded) => encoded,
             Err(error) => {

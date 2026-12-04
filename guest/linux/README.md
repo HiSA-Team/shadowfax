@@ -20,7 +20,6 @@ The committed files are tested references:
 - `busybox.config`: BusyBox 1.38 configuration, static, using the toolchain's default ABI.
 - `linux-tvm.dts`: minimal TVM device tree describing one CPU, 256 MiB of RAM and the UART mapping.
 - `riscv-cove-guest.patch`: Linux 7.1 patch adding the CoVE attestation driver (see below).
-- `evidence.c`: minimal C tool that prints the evidence returned by the driver (used by `test/e2e-boot`).
 - `attestation-client/`: Rust CLI for attestation in the guest (`dump-evidence` prints an evidence file).
 - `rootfs/`: shared TVM init, copied on top of your initramfs: BusyBox init (`/init`, `etc/inittab`),
   `etc/init.d/rcS` (mounts proc, sysfs, devtmpfs and configfs) and `etc/motd`.

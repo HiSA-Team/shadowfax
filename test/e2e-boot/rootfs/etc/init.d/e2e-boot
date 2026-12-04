@@ -1,9 +1,8 @@
 #!/bin/sh
 # Request evidence from the TSM through configfs, check that it parses, power off.
-report=/sys/kernel/config/tsm/report/r0
-mkdir $report
-dd if=/dev/urandom of=$report/inblob bs=64 count=1 2>/dev/null
-if evidence $report/outblob >/tmp/evidence.txt && grep -q 'Layer: tvm' /tmp/evidence.txt; then
+if attestation-client request-evidence -o /tmp/evidence.cbor &&
+    attestation-client dump-evidence -i /tmp/evidence.cbor >/tmp/evidence.txt &&
+    grep -q 'Layer: tvm' /tmp/evidence.txt; then
     echo "[HOST] PASS: Linux booted and got evidence from the TSM"
 else
     cat /tmp/evidence.txt

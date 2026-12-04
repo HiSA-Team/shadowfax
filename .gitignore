@@ -21,6 +21,7 @@
 !/Cargo.toml
 !/docs
 !/Dockerfile
+!/dummy-verifier
 !/guest
 !/LICENSE
 !/Makefile
