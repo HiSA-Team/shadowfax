@@ -5,8 +5,9 @@ use verifier::{Database, handle_client};
 
 #[derive(Parser)]
 struct Args {
-    /// Unix socket QEMU connects the TVM's second UART to.
-    #[arg(short, long)]
+    /// Unix socket QEMU connects the TVM's second UART to. The default is the
+    /// one scripts/boot-linux-tvm.sh uses (NET_SOCK).
+    #[arg(short, long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../target/verifier.sock"))]
     socket_path: PathBuf,
 
     /// TOML file with the reference measurements and their secrets.
@@ -17,6 +18,10 @@ struct Args {
     /// (shadowfax/keys/root_of_trust_pub.bin).
     #[arg(short, long)]
     uds_public_key: PathBuf,
+
+    /// Turn debugging information on
+    #[arg(short, long, action = clap::ArgAction::Count)]
+    verbose: u8,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -33,9 +38,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let listener = UnixListener::bind(&args.socket_path)?;
 
+    log::info!("Listening on {}", &args.socket_path.into_os_string().into_string().unwrap());
+
     // One TVM at a time; a failed session must not stop the verifier.
     for stream in listener.incoming() {
         let session = stream.map_err(Into::into).and_then(|stream| {
+            log::debug!("Received connection");
             let mut tx = stream.try_clone()?;
             handle_client(&mut BufReader::new(stream), &mut tx, &database, &root_key)
         });

@@ -2,8 +2,13 @@
 //!
 //!   TVM -> Hello
 //!   verifier -> Nonce
-//!   TVM -> Evidence (CBOR from the TSM, binds the nonce and the TVM's X25519 key)
-//!   verifier -> Result { verifier_pub, secret } | Error(Reject)
+//!   TVM -> Evidence { evidence, public_key, key_algorithm }: CBOR from the
+//!          TSM, whose challenge claim is nonce || SHA-256(public_key)
+//!   verifier -> Result { key_share, secret } | Error(Reject)
+//!   TVM -> Finish (the verifier closes only then)
+//!
+//! The secret is AES-256-GCM sealed under a key derived from X25519 or
+//! ML-KEM-768 (`common::keys`), as the TVM chooses.
 //!
 //! The transport is any byte stream: a Unix socket wired to the TVM's second
 //! UART in the real setup, a socket pair in `examples/attestation.rs`.
@@ -14,10 +19,10 @@ use std::{
 };
 
 use common::{
-    attestation::{self as att, Evidence, verify_cose_signature},
-    coset::{CborSerializable, CoseKey, CoseSign1, Label, cbor::Value, iana},
-    keys::{EphemeralSecret, PublicKey, xor_secret},
-    protocol::{Message, receive, send},
+    attestation::{self as att, verify_cose_signature, Evidence},
+    coset::{cbor::Value, iana, CborSerializable, CoseKey, CoseSign1, Label},
+    keys::seal,
+    protocol::{Message, challenge, receive, send},
 };
 use serde::{Deserialize, Deserializer};
 
@@ -64,7 +69,9 @@ pub struct Database {
 pub enum Reject {
     MalformedEvidence = 1,
     BadSignature = 2,
-    StaleNonce = 3,
+    /// The signed challenge is not nonce || SHA-256(key): a replayed
+    /// evidence, or a key the TSM did not vouch for.
+    BadChallenge = 3,
     UnknownMeasurement = 4,
 }
 
@@ -113,12 +120,14 @@ fn component(token: &CoseSign1, name: &str) -> Option<Vec<u8>> {
 
 /// Checks the evidence chain root key -> platform -> TSM -> TVM: each token is
 /// verified with the key carried by the previous, already verified, token.
-/// Returns what the TVM runs and its X25519 key.
+/// The TVM token must carry our nonce and the hash of `tvm_key`.
+/// Returns what the TVM runs.
 fn appraise(
     evidence: &[u8],
     root_key: &[u8; 32],
     nonce: &[u8; 32],
-) -> Result<(Measurements, [u8; 32]), Reject> {
+    tvm_key: &[u8],
+) -> Result<Measurements, Reject> {
     use Reject::*;
     let evidence = Evidence::from_cbor(evidence).map_err(|_| MalformedEvidence)?;
 
@@ -134,12 +143,9 @@ fn appraise(
 
     verify_cose_signature(&evidence.tvm, &tsm_key).map_err(|_| BadSignature)?;
     let tvm = att::claims(&evidence.tvm).map_err(|_| MalformedEvidence)?;
-    if att::nonce(&tvm).map(Vec::as_slice) != Some(nonce) {
-        return Err(StaleNonce);
+    if att::nonce(&tvm).map(Vec::as_slice) != Some(&challenge(nonce, tvm_key)) {
+        return Err(BadChallenge);
     }
-    let tvm_key = att::private_claim(&tvm, att::TVM_PUBLIC_KEY_LABEL)
-        .and_then(public_key)
-        .ok_or(MalformedEvidence)?;
 
     let measurements = Measurements {
         platform: component(&evidence.platform, "tsm-driver").ok_or(MalformedEvidence)?,
@@ -149,11 +155,25 @@ fn appraise(
             .ok_or(MalformedEvidence)?
             .clone(),
     };
-    Ok((measurements, tvm_key))
+    Ok(measurements)
 }
 
-/// Runs one attestation session over `rx`/`tx`. On success returns the
-/// database entry whose secret was released.
+/// The database entry for `measured`. An unknown TVM is printed ready to
+/// paste into the database (plus name and secret).
+fn lookup(database: &Database, measured: Measurements) -> Result<&Entry, Reject> {
+    let entry = database.measurements.iter().find(|e| e.measurements == measured);
+    entry.ok_or_else(|| {
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        eprintln!("unknown TVM, measured:");
+        eprintln!("platform = \"{}\"", hex(&measured.platform));
+        eprintln!("tsm = \"{}\"", hex(&measured.tsm));
+        eprintln!("tvm = \"{}\"", hex(&measured.tvm));
+        Reject::UnknownMeasurement
+    })
+}
+
+/// Runs one attestation session over `rx`/`tx`. The TVM chooses the key
+/// algorithm. On success returns the database entry whose secret was released.
 pub fn handle_client<'db>(
     rx: &mut impl BufRead,
     tx: &mut impl Write,
@@ -164,41 +184,39 @@ pub fn handle_client<'db>(
         return Err("expected Hello".into());
     };
 
+    log::debug!("received hello");
     let mut nonce = [0u8; 32];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
     send(tx, &Message::Nonce(nonce))?;
+    log::debug!("sending nonce");
 
-    let Message::Evidence(evidence) = receive(rx)? else {
+    let Message::Evidence { evidence, public_key, key_algorithm } = receive(rx)? else {
         return Err("expected Evidence".into());
     };
+    log::debug!("received evidence");
 
-    let verdict = appraise(&evidence, root_key, &nonce).and_then(|(measured, tvm_key)| {
-        let entry = database.measurements.iter().find(|e| e.measurements == measured);
-        entry.map(|e| (e, tvm_key)).ok_or_else(|| {
-            // Ready to paste into the database (plus name and secret).
-            let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-            eprintln!("unknown TVM, measured:");
-            eprintln!("platform = \"{}\"", hex(&measured.platform));
-            eprintln!("tsm = \"{}\"", hex(&measured.tsm));
-            eprintln!("tvm = \"{}\"", hex(&measured.tvm));
-            Reject::UnknownMeasurement
-        })
-    });
-    let (entry, tvm_key) = match verdict {
-        Ok(accepted) => accepted,
-        Err(reject) => {
-            send(tx, &Message::Error(reject as u8))?;
-            return Err(format!("rejected: {reject:?}").into());
-        }
+    let verdict = appraise(&evidence, root_key, &nonce, &public_key)
+        .and_then(|measured| lookup(database, measured))
+        .and_then(|entry| {
+            // Seal to the key the TSM vouched for (by hash): only that TVM can
+            // open it. Our half is ephemeral too, one per session. A key that
+            // does not parse as `key_algorithm` is malformed.
+            let (key_share, secret) = seal(key_algorithm, &public_key, &nonce, &entry.secret)
+                .map_err(|_| Reject::MalformedEvidence)?;
+            Ok((entry, Message::Result { key_share, secret }))
+        });
+    let reply = match &verdict {
+        Ok((_, result)) => result,
+        Err(reject) => &Message::Error(*reject as u8),
     };
-
-    // Encrypt the secret to the key the TSM vouched for: only that TVM can
-    // read it. Our key is ephemeral too: one per session, dropped after use.
-    let verifier = EphemeralSecret::random();
-    let verifier_pub = PublicKey::from(&verifier).to_bytes();
-    let shared = verifier.diffie_hellman(&PublicKey::from(tvm_key));
-    let mut secret = entry.secret.clone();
-    xor_secret(&shared, &nonce, &mut secret)?;
-    send(tx, &Message::Result { verifier_pub, secret })?;
-    Ok(entry)
+    send(tx, reply)?;
+    // Close only once the TVM has the reply: QEMU drops what the guest has
+    // not yet read from the UART when the socket hangs up.
+    let Message::Finish = receive(rx)? else {
+        return Err("expected Finish".into());
+    };
+    match verdict {
+        Ok((entry, _)) => Ok(entry),
+        Err(reject) => Err(format!("rejected: {reject:?}").into()),
+    }
 }

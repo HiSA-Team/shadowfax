@@ -24,7 +24,9 @@ INITRD_START := 0x01000000
 TSM := $(ROOT)/target/standalone/$(TARGET_TRIPLET)/$(PROFILE)/tsm
 
 LINUX_TARGET := riscv64gc-unknown-linux-musl
-CLIENT       := $(ROOT)/target/$(LINUX_TARGET)/$(PROFILE)/attestation-client
+# Always stripped release, whatever PROFILE (which is the TSM's): a debug build
+# is ~40 MB and the initramfs must fit in the standalone TSM image.
+CLIENT       := $(ROOT)/target/$(LINUX_TARGET)/release/attestation-client
 
 .PHONY: all tsm run clean FORCE
 
@@ -33,8 +35,8 @@ all: tsm
 # cargo decides whether to rebuild; an unchanged binary keeps its timestamp.
 # From the root, without RUSTFLAGS: .cargo/config.toml makes it a static binary.
 $(CLIENT): FORCE
-	cd $(ROOT) && env -u RUSTFLAGS cargo build -p attestation-client \
-		--target $(LINUX_TARGET) $(if $(filter release,$(PROFILE)),--release)
+	cd $(ROOT) && env -u RUSTFLAGS CARGO_PROFILE_RELEASE_STRIP=true \
+		cargo build --release -p attestation-client --target $(LINUX_TARGET)
 
 $(INITRD): $(BASE_INITRD) $(CLIENT) $(ROOTFS_FILES)
 	$(RM) -r $(ROOTFS)

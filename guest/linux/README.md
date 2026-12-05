@@ -38,14 +38,38 @@ The committed files are tested references:
 replaces the base one) and adds `/usr/bin/attestation-client`; the base initramfs only needs a static
 BusyBox. The benchmark scripts (`run-rv8.sh`, `run-coremark.sh`, `run-riscv-tests.sh`) start from
 the same `rootfs/`. The script then compiles `linux-tvm.dts` with the initramfs range, builds the standalone TSM and
-boots it. Outputs go in `target/boot-linux-tvm/`; the second UART is on `net.sock` there:
+boots it. Outputs go in `target/boot-linux-tvm/`.
+
+The second UART (`/dev/ttyS1`) connects to the verifier: the verifier listens on the socket
+(`NET_SOCK`, default `target/verifier.sock`) and QEMU is the client. QEMU retries
+every second until the verifier is up, and reconnects after each session, so start them in either
+order and run `attestation-client attest` as many times as you like:
 
 ```sh
+# terminal 1
+cargo run -p verifier -- \
+    -d database.toml -u shadowfax/keys/root_of_trust_pub.bin
+# terminal 2
 KERNEL_ELF=/path/to/vmlinux BASE_INITRD=/path/to/initramfs.cpio.gz scripts/boot-linux-tvm.sh
 ```
 
 The guest gets one vCPU, RAM at GPA `0x00200000` (256 MiB), the initramfs at GPA `0x01000000` and
 a debug UART at GPA `0x18000000`. There is no PLIC, so the UARTs are polled.
+
+### Image size
+
+The standalone TSM embeds the kernel, DTB and initramfs, so they must fit in its region. QEMU loads
+the TSM ELF at its link address, and the layout is fixed in `tsm/memory.x`: 32 MiB at `0x90000000`,
+of which 16 MiB is heap and ~3 MiB stack and boot record. That leaves ~13 MiB for TSM code and the
+embedded guest. An oversized guest fails to link with `TSM image overlaps its stack`.
+`scripts/layout.py` does not apply: it lays out the Shadowfax platform device tree, and a standalone
+TSM is never placed by Shadowfax.
+
+- `attestation-client` is always built as a stripped release binary (~1.7 MB), whatever
+  `PROFILE` is (`PROFILE` applies to the TSM). A debug build is ~40 MB, ~9 MB gzipped, and does
+  not fit.
+- For a bigger kernel or rootfs, raise the standalone `_tsm_region_size` in `tsm/memory.x`. With
+  `-m 1G`, QEMU `virt` RAM spans `0x80000000`–`0xC0000000`, so the region can grow up to 768 MiB.
 
 ## Attestation
 
@@ -79,5 +103,11 @@ attestation-client dump-evidence -i /sys/kernel/config/tsm/report/r0/outblob
 ```
 
 Reading `outblob` requests the evidence; the challenge appears at the start of the `tvm` payload
-(`A3 0A 58 40 <challenge>`). To request new evidence, write a new `inblob`. In standalone mode only
-the `tvm` layer is signed: there is no Shadowfax firmware to sign `platform` and `tsm`.
+(`A2 0A 58 40 <challenge>`). To request new evidence, write a new `inblob`. The driver passes no
+public key to `GET_EVIDENCE`: configfs-tsm caps the inblob at 64 bytes, so `attestation-client attest`
+writes `nonce || SHA-256(public key)` as the challenge and sends the key itself to the verifier,
+which recomputes the hash. Any key size works: `attest --key-algorithm x25519` (default) or `mlkem`
+(ML-KEM-768, 1184-byte key).
+
+In standalone mode the TSM embeds the platform DICE package (`make firmware`) and signs the chain
+as Shadowfax would; without it only the `tvm` layer is signed.

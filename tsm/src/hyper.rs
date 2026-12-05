@@ -877,7 +877,7 @@ impl Tvm {
             lazy_state: None,
         }
     }
-    pub fn get_evidence(&self, pubkey: &[u8; 32], challenge: &[u8]) -> Evidence {
+    pub fn get_evidence(&self, pubkey: &[u8], challenge: &[u8]) -> Evidence {
         self.attestation_context
             .get_evidence(&self.measure, challenge, pubkey)
     }

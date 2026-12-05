@@ -53,5 +53,31 @@ fn main() {
             "../target/linux-tvm-initramfs.cpio.gz",
             "guest.initrd",
         );
+        stage_dice_package();
     }
+}
+
+/// The platform DICE package (`make firmware` builds it), so a standalone TSM
+/// attests like one started by Shadowfax. Optional: without it the file is
+/// empty and the TSM falls back to an empty attestation context.
+fn stage_dice_package() {
+    const VARIABLE: &str = "TSM_DICE_PACKAGE";
+    println!("cargo:rerun-if-env-changed={VARIABLE}");
+
+    let source = env::var_os(VARIABLE)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("../target/artifacts/shadowfax.dice.bin"));
+    let destination =
+        PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is not set")).join("dice.bin");
+
+    println!("cargo:rerun-if-changed={}", source.display());
+    let package = fs::read(&source).unwrap_or_else(|_| {
+        println!(
+            "cargo:warning=no DICE package at {}: the standalone TSM evidence will have \
+             empty platform and TSM tokens (run `make firmware` or set {VARIABLE})",
+            source.display()
+        );
+        Vec::new()
+    });
+    fs::write(&destination, package).expect("failed to stage the DICE package");
 }

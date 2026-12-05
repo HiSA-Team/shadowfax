@@ -5,5 +5,5 @@ edition = "2024"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
-common = { path = "../../../common/", features = ["std", "getrandom"] }
+common = { path = "../../../common/", features = ["std", "keys"] }
 libc = "0.2.174"

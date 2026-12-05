@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 use common::attestation::Evidence;
-use common::keys::{EphemeralSecret, PublicKey, xor_secret};
-use common::protocol::{Message, receive, send};
+use common::keys::TvmKey;
+use common::protocol::{KeyAlgorithm, Message, challenge, receive, send};
 use std::os::fd::AsRawFd;
 
 #[derive(Parser)]
@@ -25,9 +25,13 @@ enum Commands {
 
         #[arg(short, long, default_value_t = String::from("r0"))]
         report_id: String,
+
+        /// Session key: x25519 or mlkem (ML-KEM-768, post-quantum).
+        #[arg(short, long, default_value_t = KeyAlgorithm::X25519)]
+        key_algorithm: KeyAlgorithm,
     },
 
-    /// Ask the TSM for evidence (fresh nonce and key) and write it out.
+    /// For testing: evidence for a local random challenge (no key, no verifier).
     RequestEvidence {
         #[arg(short, long)]
         outfile: Option<PathBuf>,
@@ -42,12 +46,12 @@ enum Commands {
         infile: PathBuf,
 
         #[arg(long, default_value_t = false)]
-        dump_hex: bool,
+        hexdump: bool,
     },
 }
 
-/// Evidence from the TSM through configfs-tsm, binding `public_key` and `nonce`.
-fn tsm_evidence(report_id: &str, public_key: &[u8; 32], nonce: &[u8; 32]) -> std::io::Result<Vec<u8>> {
+/// Evidence from the TSM through configfs-tsm, binding the 64-byte `challenge`.
+fn tsm_evidence(report_id: &str, challenge: &[u8; 64]) -> std::io::Result<Vec<u8>> {
     let report = Path::new("/sys/kernel/config/tsm/report").join(report_id);
 
     // The report directory stays in configfs; reuse it on later runs.
@@ -56,11 +60,11 @@ fn tsm_evidence(report_id: &str, public_key: &[u8; 32], nonce: &[u8; 32]) -> std
         _ => {}
     }
 
-    // inblob = public key || nonce. It is write-only, and configfs takes the
-    // data when the file is closed.
+    // inblob = challenge. It is write-only, and configfs takes the data when
+    // the file is closed.
     {
         let mut inblob = OpenOptions::new().write(true).open(report.join("inblob"))?;
-        inblob.write_all(&[public_key.as_slice(), nonce].concat())?;
+        inblob.write_all(challenge)?;
     }
 
     // Reading outblob is what requests the evidence from the TSM.
@@ -89,9 +93,10 @@ fn open_serial(path: &Path) -> std::io::Result<File> {
 
 /// TVM side of the attestation; returns the secret the verifier released.
 ///
-///   TVM -> Hello, verifier -> Nonce, TVM -> Evidence,
-///   verifier -> Result { verifier_pub, secret } | Error(code)
-fn attest(port: File, report_id: &str) -> std::io::Result<Vec<u8>> {
+///   TVM -> Hello, verifier -> Nonce,
+///   TVM -> Evidence { evidence, public_key, key_algorithm },
+///   verifier -> Result { key_share, secret } | Error(code), TVM -> Finish
+fn attest(port: File, report_id: &str, key_algorithm: KeyAlgorithm) -> std::io::Result<Vec<u8>> {
     let mut tx = port.try_clone()?;
     let mut rx = BufReader::new(port);
 
@@ -100,18 +105,19 @@ fn attest(port: File, report_id: &str) -> std::io::Result<Vec<u8>> {
         return Err(Error::other("expected Nonce"));
     };
 
-    // Fresh key for this session: used for one key agreement, then dropped
-    // (and zeroized). The TSM puts the public half in the signed evidence.
-    let tvm_secret = EphemeralSecret::random();
-    let tvm_public = PublicKey::from(&tvm_secret);
-    let evidence = tsm_evidence(report_id, tvm_public.as_bytes(), &nonce)?;
-    send(&mut tx, &Message::Evidence(evidence))?;
+    // Fresh key for this session: used once, then dropped (and zeroized).
+    // The signed evidence binds its hash, through the challenge; the key
+    // itself travels next to the evidence.
+    let (tvm_key, public_key) = TvmKey::generate(key_algorithm);
+    let evidence = tsm_evidence(report_id, &challenge(&nonce, &public_key))?;
+    send(&mut tx, &Message::Evidence { evidence, public_key: public_key.clone(), key_algorithm })?;
 
-    match receive(&mut rx)? {
-        Message::Result { verifier_pub, mut secret } => {
-            let shared = tvm_secret.diffie_hellman(&PublicKey::from(verifier_pub));
-            xor_secret(&shared, &nonce, &mut secret).map_err(Error::other)?;
-            Ok(secret)
+    // Let the verifier close only once the reply is in.
+    let reply = receive(&mut rx)?;
+    send(&mut tx, &Message::Finish)?;
+    match reply {
+        Message::Result { key_share, secret } => {
+            tvm_key.open(&public_key, &nonce, &key_share, &secret).map_err(Error::other)
         }
         Message::Error(code) => Err(Error::other(format!("verifier rejected the evidence (code {code})"))),
         other => Err(Error::other(format!("expected Result, got {other:?}"))),
@@ -134,25 +140,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Attest { device, report_id } => {
-            let secret = attest(open_serial(&device)?, &report_id)?;
+        Commands::Attest { device, report_id, key_algorithm } => {
+            let secret = attest(open_serial(&device)?, &report_id, key_algorithm)?;
             std::io::stdout().write_all(&secret)?;
             Ok(())
         }
         Commands::RequestEvidence { outfile, report_id } => {
-            // A throwaway key: nobody will encrypt to it.
-            let public = PublicKey::from(&EphemeralSecret::random());
-            let mut nonce = [0u8; 32];
-            File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+            // For testing: a local random challenge, no key, no verifier.
+            let mut challenge = [0u8; 64];
+            File::open("/dev/urandom")?.read_exact(&mut challenge)?;
 
-            let evidence = tsm_evidence(&report_id, public.as_bytes(), &nonce)?;
+            let evidence = tsm_evidence(&report_id, &challenge)?;
             match outfile {
                 Some(path) => std::fs::write(path, &evidence)?,
                 None => std::io::stdout().write_all(&evidence)?,
             }
             Ok(())
         }
-        Commands::DumpEvidence { infile, dump_hex } => {
+        Commands::DumpEvidence { infile, hexdump } => {
             let bytes = std::fs::read(infile)?;
             let evidence = Evidence::from_cbor(&bytes).map_err(|e| format!("invalid evidence: {e}"))?;
 
@@ -179,7 +184,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             println!("  --------------------------------------------------");
 
-            if dump_hex {
+            if hexdump {
                 print!("    Raw hex:\n        ");
                 print_hex(&bytes);
             }

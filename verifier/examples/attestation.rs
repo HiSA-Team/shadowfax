@@ -18,8 +18,8 @@ use std::{
 
 use common::{
     attestation::{DiceLayer, PlatformAttestationContext},
-    keys::{EphemeralSecret, PublicKey, xor_secret},
-    protocol::{Message, receive, send},
+    keys::TvmKey,
+    protocol::{KeyAlgorithm, Message, challenge, receive, send},
 };
 use sha2::{Digest, Sha512};
 use verifier::{Database, handle_client};
@@ -32,19 +32,19 @@ const ROOT_KEY: &str = "shadowfax/keys/root_of_trust_pub.bin";
 const TSM_MEASUREMENT: [u8; 64] = [0x11; 64];
 const TVM_MEASUREMENT: &[u8] = b"example tvm";
 
-/// Stands in for configfs-tsm: evidence binding the TVM's key and the nonce.
-fn simulated_tsm(public_key: &[u8; 32], nonce: &[u8; 32]) -> std::io::Result<Vec<u8>> {
+/// Stands in for configfs-tsm: evidence for a 64-byte challenge, no key.
+fn simulated_tsm(challenge: &[u8; 64]) -> std::io::Result<Vec<u8>> {
     let package = std::fs::read(DICE_PACKAGE)?;
     let tvm = PlatformAttestationContext::init_from_addr(package.as_ptr() as usize)
         .compute_next(&TSM_MEASUREMENT)
         .compute_next(TVM_MEASUREMENT);
-    tvm.get_evidence(TVM_MEASUREMENT, nonce, public_key)
+    tvm.get_evidence(TVM_MEASUREMENT, challenge, &[])
         .to_bytes()
         .map_err(|e| Error::other(format!("{e:?}")))
 }
 
 /// TVM side, the same steps as `attestation-client attest`.
-fn tvm(port: UnixStream) -> std::io::Result<Vec<u8>> {
+fn tvm(port: UnixStream, key_algorithm: KeyAlgorithm) -> std::io::Result<Vec<u8>> {
     let mut tx = port.try_clone()?;
     let mut rx = BufReader::new(port);
 
@@ -53,15 +53,16 @@ fn tvm(port: UnixStream) -> std::io::Result<Vec<u8>> {
         return Err(Error::other("expected Nonce"));
     };
 
-    let tvm_secret = EphemeralSecret::random();
-    let tvm_public = PublicKey::from(&tvm_secret);
-    send(&mut tx, &Message::Evidence(simulated_tsm(tvm_public.as_bytes(), &nonce)?))?;
+    let (tvm_key, public_key) = TvmKey::generate(key_algorithm);
+    let evidence = simulated_tsm(&challenge(&nonce, &public_key))?;
+    send(&mut tx, &Message::Evidence { evidence, public_key: public_key.clone(), key_algorithm })?;
 
-    match receive(&mut rx)? {
-        Message::Result { verifier_pub, mut secret } => {
-            let shared = tvm_secret.diffie_hellman(&PublicKey::from(verifier_pub));
-            xor_secret(&shared, &nonce, &mut secret).map_err(Error::other)?;
-            Ok(secret)
+    // Let the verifier close only once the reply is in.
+    let reply = receive(&mut rx)?;
+    send(&mut tx, &Message::Finish)?;
+    match reply {
+        Message::Result { key_share, secret } => {
+            tvm_key.open(&public_key, &nonce, &key_share, &secret).map_err(Error::other)
         }
         Message::Error(code) => Err(Error::other(format!("verifier rejected us (code {code})"))),
         other => Err(Error::other(format!("expected Result, got {other:?}"))),
@@ -95,19 +96,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .try_into()
         .map_err(|_| "root key must be 32 raw bytes")?;
 
-    let (verifier_end, tvm_end) = UnixStream::pair()?;
+    // One session per key algorithm; the TVM chooses, the verifier follows.
+    for key_algorithm in [KeyAlgorithm::X25519, KeyAlgorithm::MlKem768] {
+        let (verifier_end, tvm_end) = UnixStream::pair()?;
 
-    let verifier = thread::spawn(move || -> Result<String, String> {
-        let mut tx = verifier_end.try_clone().map_err(|e| e.to_string())?;
-        let entry = handle_client(&mut BufReader::new(verifier_end), &mut tx, &database, &root_key)
-            .map_err(|e| e.to_string())?;
-        Ok(entry.name.clone())
-    });
-    let tvm = thread::spawn(move || tvm(tvm_end));
-
-    let attested = verifier.join().unwrap()?;
-    let secret = tvm.join().unwrap()?;
-    println!("verifier: attested '{attested}'");
-    println!("tvm:      got secret {:?}", String::from_utf8_lossy(&secret));
+        let attested = thread::scope(|scope| -> Result<_, Box<dyn std::error::Error>> {
+            let verifier = scope.spawn(|| -> Result<String, String> {
+                let mut tx = verifier_end.try_clone().map_err(|e| e.to_string())?;
+                let entry =
+                    handle_client(&mut BufReader::new(&verifier_end), &mut tx, &database, &root_key)
+                        .map_err(|e| e.to_string())?;
+                Ok(entry.name.clone())
+            });
+            let tvm = scope.spawn(|| tvm(tvm_end, key_algorithm));
+            Ok((verifier.join().unwrap()?, tvm.join().unwrap()?))
+        })?;
+        let (name, secret) = attested;
+        println!("{key_algorithm}: verifier attested '{name}', tvm got {:?}", String::from_utf8_lossy(&secret));
+    }
     Ok(())
 }

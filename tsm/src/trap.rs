@@ -442,19 +442,22 @@ fn handle_covg_get_evidence(
 ) -> SbiRet {
     // The existing guest ABI uses zero for the CBOR format. Keep that
     // compatibility behavior and reject all other formats.
-    if cert_format != 0  || pub_key_size != 32 {
+    // The key is opaque and optional (size 0): Linux binds its key by hash
+    // inside the challenge instead. A page fits any post-quantum KEM key.
+    if cert_format != 0 || pub_key_size > PAGE_SIZE {
         return SbiRet { a0: -1, a1: 0 };
     }
 
     let hgatp_val = crate::h_extension::csrs::hgatp::read().bits();
     let root_pt = ((hgatp_val & 0xFF_FFFF_FFFF_F) << 12) as usize;
 
-    let mut pubkey = [0u8; 32];
-    if read_guest_memory(root_pt, pub_key_addr, &mut pubkey).is_err() {
+    let mut pubkey = alloc::vec![0u8; pub_key_size];
+    if pub_key_size > 0 && read_guest_memory(root_pt, pub_key_addr, &mut pubkey).is_err() {
         return SbiRet { a0: -1, a1: 0 }; // Fault or Boundary Error
     }
 
-    let mut challenge = [0u8; 32];
+    // CoVE challenge data is 64 bytes.
+    let mut challenge = [0u8; 64];
     if read_guest_memory(root_pt, challenge_addr, &mut challenge).is_err() {
         return SbiRet { a0: -1, a1: 0 }; // Fault or Boundary Error
     }

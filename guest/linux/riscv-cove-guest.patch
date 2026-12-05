@@ -73,7 +73,7 @@ new file mode 100644
 index 000000000..1de598bd8
 --- /dev/null
 +++ b/drivers/virt/coco/riscv-cove-guest/riscv-cove-guest.c
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,104 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include <linux/kernel.h>
 +#include <linux/mm.h>
@@ -85,8 +85,7 @@ index 000000000..1de598bd8
 +#include <asm/sbi.h>
 +
 +#define CERT_FORMAT_CBOR	 0
-+#define PUBKEY_SIZE		32
-+#define NONCE_SIZE		32
++#define CHALLENGE_SIZE		64
 +
 +/**
 + * riscv_cove_report_new - Generate a new attestation token.
@@ -109,15 +108,20 @@ index 000000000..1de598bd8
 +	if (!chal || !out)
 +		return -ENOMEM;
 +
-+	if (desc->inblob_len != PUBKEY_SIZE + NONCE_SIZE)
++	if (desc->inblob_len != CHALLENGE_SIZE)
 +		return -EINVAL;
 +
 +	memcpy(chal, desc->inblob, desc->inblob_len);
 +
++	/*
++	 * The inblob is the 64-byte CoVE challenge. configfs-tsm caps it at
++	 * 64 bytes, too small for post-quantum keys, so userspace binds its
++	 * public key by hash (nonce || SHA-256(key)) and no key is passed.
++	 */
 +	ret = sbi_ecall(SBI_EXT_COVG, SBI_EXT_COVG_GET_EVIDENCE,
-+			virt_to_phys(chal),     /* Pubkey */
-+			PUBKEY_SIZE,
-+			virt_to_phys((void *) (chal + PUBKEY_SIZE)),	 /* challenge: nonce + 32 zero bytes */			CERT_FORMAT_CBOR,
++			0, 0,			/* no public key */
++			virt_to_phys(chal),	/* challenge */
++			CERT_FORMAT_CBOR,
 +			virt_to_phys(out),	/* evidence output */
 +			PAGE_SIZE);		/* output size */
 +
