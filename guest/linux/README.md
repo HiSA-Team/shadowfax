@@ -53,8 +53,22 @@ cargo run -p verifier -- \
 KERNEL_ELF=/path/to/vmlinux BASE_INITRD=/path/to/initramfs.cpio.gz scripts/boot-linux-tvm.sh
 ```
 
-The guest gets one vCPU, RAM at GPA `0x00200000` (256 MiB), the initramfs at GPA `0x01000000` and
-a debug UART at GPA `0x18000000`. There is no PLIC, so the UARTs are polled.
+The guest gets one vCPU, RAM at GPA `0x00200000` (256 MiB) and the initramfs at GPA `0x01000000`.
+There is no PLIC, so the UARTs are polled.
+
+The TSM maps two devices into every TVM when it is finalized (`tsm/src/devices.rs`), the same
+under Shadowfax and standalone, in a GPA window above 1 GiB that guest RAM may not overlap:
+
+| GPA | device | host |
+| --- | --- | --- |
+| `0x40000000` | debug console (`ttyS0`) | platform UART `0x10000000` |
+| `0x40001000` | attestation channel (`ttyS1`) | QEMU `pci-serial` at 00:01.0, I/O BAR `0x03001000` |
+
+The host cannot choose what is mapped there. Both devices are untrusted: the secret is sealed to the
+TVM's attested key, not protected by the channel. The channel is mapped only when QEMU has a
+`pci-serial`. Under Shadowfax, the platform device tree gives the trusted domain only that device's
+config and I/O pages (`tpci-cfg`, `tpci-io`), marked `mmio`, so they can never become confidential
+memory.
 
 ### Image size
 

@@ -14,13 +14,7 @@ const GUEST_INITRD_GPA: usize = 0x0100_0000;
 
 const CONFIDENTIAL_MEMORY_START: usize = 0x94000000;
 
-const UART_GPA: usize = 0x1800_0000;
-const UART_HPA: usize = 0x1000_0000;
-
-/* Second UART (QEMU pci-serial at 00:01.0). NET_UART_GPA must match the guest DTS. */
-const NET_UART_GPA: usize = 0x1800_1000;
-const NET_UART_PCI_DEV: usize = 1;
-const NET_UART_PCI_IO: u32 = 0x1000;
+/* The console and attestation channel are mapped at FINALIZE_TVM (devices.rs). */
 
 const GPT_SIZE: usize = 16 * 1024 * 1024;
 
@@ -132,22 +126,10 @@ fn bootstrap_load_elf_lazy(
         .hypervisor
         .add_tvm_memory_region(tvmid, GUEST_DRAM_GPA_START, GUEST_DRAM_SIZE)?;
 
-    state
-        .hypervisor
-        .add_tvm_mmio_region(tvmid, UART_GPA, UART_HPA, PAGE_SIZE)?;
-
-    add_net_uart(state, tvmid)?;
-
     println!(
         "[OLORIN] created TVM memory region: 0x{:x} - 0x{:x}",
         GUEST_DRAM_GPA_START,
         GUEST_DRAM_GPA_START + GUEST_DRAM_SIZE
-    );
-
-    println!(
-        "[OLORIN] created TVM MMIO memory region: 0x{:x} - 0x{:x}",
-        UART_GPA,
-        UART_GPA + PAGE_SIZE
     );
 
     let elf_paddr_base: usize =
@@ -238,19 +220,6 @@ fn bootstrap_load_elf_lazy(
     Ok(tvmid)
 }
 
-/// Sets up the pci-serial and maps it into the TVM. Skipped when QEMU has no pci-serial.
-fn add_net_uart(state: &mut TsmState, tvmid: usize) -> anyhow::Result<()> {
-    let Some(hpa) = crate::pci::setup_serial(NET_UART_PCI_DEV, NET_UART_PCI_IO) else {
-        println!("[OLORIN] no pci-serial at 00:{:02x}.0, skipping net UART", NET_UART_PCI_DEV);
-        return Ok(());
-    };
-    state
-        .hypervisor
-        .add_tvm_mmio_region(tvmid, NET_UART_GPA, hpa, PAGE_SIZE)?;
-    println!("[OLORIN] net UART: GPA 0x{:x} -> HPA 0x{:x}", NET_UART_GPA, hpa);
-    Ok(())
-}
-
 fn page_overlaps_source(
     gpa_page: usize,
     gpa_page_end: usize,
@@ -316,23 +285,11 @@ fn bootstrap_load_elf(
         .hypervisor
         .add_tvm_memory_region(tvmid, GUEST_DRAM_GPA_START, GUEST_DRAM_SIZE)?;
 
-    state
-        .hypervisor
-        .add_tvm_mmio_region(tvmid, UART_GPA, UART_HPA, PAGE_SIZE)?;
-
-    add_net_uart(state, tvmid)?;
-
     println!("[OLORIN] created TVM with id {}", tvmid);
     println!(
         "[OLORIN] created TVM memory region: 0x{:x} - 0x{:x}",
         GUEST_DRAM_GPA_START,
         GUEST_DRAM_GPA_START + GUEST_DRAM_SIZE
-    );
-
-    println!(
-        "[OLORIN] created TVM MMIO memory region: 0x{:x} - 0x{:x}",
-        UART_GPA,
-        UART_GPA + PAGE_SIZE
     );
 
     let elf_paddr_base: usize =

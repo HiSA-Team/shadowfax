@@ -8,7 +8,7 @@ use common::sbi::{
 use riscv::interrupt::Trap;
 
 use crate::{
-    gpt::{map_4k_leaf, read_guest_memory, write_guest_memory, PTE_A, PTE_D, PTE_R, PTE_W, PTE_X},
+    gpt::{read_guest_memory, write_guest_memory, PTE_A, PTE_D, PTE_R, PTE_W, PTE_X},
     h_extension::{csrs::htval, instruction::hfence_gvma_all, HvException},
     println,
 };
@@ -337,11 +337,6 @@ fn handle_page_fault(htval: usize, stval: usize) {
         hyper_exit_to_host(state_lock, tvmid);
     }
 
-    let (page_table_addr, page_table_size) = state
-        .hypervisor
-        .tvm(tvmid)
-        .map(|tvm| tvm.page_table())
-        .expect("running TVM disappeared");
 
     let lazy = match state.hypervisor.running_tvm_mut() {
         Some(tvm) => match tvm.lazy_state_mut() {
@@ -407,16 +402,14 @@ fn handle_page_fault(htval: usize, stval: usize) {
         );
     }
 
-    // Map the page into the Guest Page Table
-    // Retrieve the root PPN from HGATP to find the page table location
-    // Map with full permissions for now (R/W/X/U)
-    map_4k_leaf(
-        page_table_addr,
-        page_table_size,
-        gpa_page,
-        pa,
-        PTE_R | PTE_W | PTE_X | PTE_A | PTE_D,
-    );
+    // Map the page into the guest page table, with full permissions for now.
+    state
+        .hypervisor
+        .running_tvm_mut()
+        .expect("running TVM disappeared")
+        .page_table_mut()
+        .map_region(gpa_page, pa, 1, PTE_R | PTE_W | PTE_X | PTE_A | PTE_D)
+        .expect("lazy loading: guest page table full");
 
     // 6. Flush TLB so the CPU sees the new mapping immediately
     hfence_gvma_all();

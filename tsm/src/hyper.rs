@@ -13,7 +13,7 @@ use crate::{
     constants::{
         MAX_HARTS, MAX_TVMS, MAX_TVM_MEMORY_REGIONS, MIN_PAGE_DIRECTORY_SIZE, TVM_MAX_VCPUS,
     },
-    gpt::{map_region, MemoryRegion, PTE_A, PTE_D, PTE_R, PTE_W, PTE_X},
+    gpt::{GuestPageTable, MemoryRegion, PTE_A, PTE_D, PTE_R, PTE_W, PTE_X},
     h_extension::{
         csrs::{hedeleg, henvcfg, hgatp, hideleg, hstatus, vsatp},
         instruction::hfence_gvma_all,
@@ -233,11 +233,14 @@ impl HypervisorState {
                 if !matches!(tvm.state_enum, TvmState::TvmInitializing) {
                     return Err(anyhow::anyhow!("TVM is already finalized"));
                 }
-                tvm.finalize(entry_sepc, entry_arg, tvm_identity_addr, tsm_context);
-                Ok(())
             }
-            None => Err(anyhow::anyhow!("no tvm present")),
+            None => return Err(anyhow::anyhow!("no tvm present")),
         }
+        // Every TVM gets the provider's devices; MMIO is refused once finalized.
+        crate::devices::map_default_devices(self, tvmid)?;
+        let tvm = self.tvms[tvmid].as_mut().expect("checked above");
+        tvm.finalize(entry_sepc, entry_arg, tvm_identity_addr, tsm_context);
+        Ok(())
     }
 
     pub fn destroy_tvm(&mut self, tvmid: usize) -> anyhow::Result<()> {
@@ -292,6 +295,9 @@ impl HypervisorState {
                 let new_b = tvm_gpa_addr
                     .checked_add(region_len_bytes)
                     .ok_or_else(|| anyhow::anyhow!("GPA region overflow"))?;
+                if crate::devices::overlaps_window(new_a, new_b) {
+                    return Err(anyhow::anyhow!("GPA region overlaps the reserved device window"));
+                }
 
                 for r in tvm.memory_regions.iter() {
                     let r_a = r.guest_gpa_base;
@@ -353,14 +359,12 @@ impl HypervisorState {
                     }
                 }
 
-                map_region(
-                    tvm.page_table_addr,
-                    tvm.page_table_size,
+                tvm.page_table.map_region(
                     guest_gpa,
                     host_pa,
                     size / PAGE_SIZE,
                     PTE_R | PTE_W | PTE_A | PTE_D,
-                );
+                )?;
 
                 tvm.extend_measure_record(b"mmio", &[guest_gpa, host_pa, size], &[]);
 
@@ -437,7 +441,15 @@ impl HypervisorState {
             .and_then(|tvm| tvm.as_mut())
             .ok_or_else(|| anyhow::anyhow!("invalid TVMID"))?;
 
-        // Copy first, then measure the bytes that the TVM will actually execute.
+        // Map first: it is the only step that can fail, and it writes nothing
+        // when it does. Then copy, and measure the bytes the TVM will execute.
+        tvm.page_table.map_region(
+            tvm_guest_gpa,
+            dest_addr,
+            num_pages,
+            PTE_R | PTE_W | PTE_X | PTE_A | PTE_D,
+        )?;
+
         unsafe {
             let src_ptr = source_addr as *const u8;
             let dst_ptr = dest_addr as *mut u8;
@@ -456,15 +468,6 @@ impl HypervisorState {
                 );
             }
         }
-
-        map_region(
-            tvm.page_table_addr,
-            tvm.page_table_size,
-            tvm_guest_gpa,
-            dest_addr,
-            num_pages,
-            PTE_R | PTE_W | PTE_X | PTE_A | PTE_D,
-        );
 
         self.confidential_memory = updated_memory;
         // A guest added in many chunks stays one block per TVM.
@@ -530,14 +533,12 @@ impl HypervisorState {
                     tvmid,
                 )?;
 
-                map_region(
-                    tvm.page_table_addr,
-                    tvm.page_table_size,
+                tvm.page_table.map_region(
                     tvm_base_page_address,
                     base_page_address,
                     num_pages,
                     PTE_R | PTE_W | PTE_X,
-                );
+                )?;
 
                 tvm.extend_measure_record(
                     b"zero-pages",
@@ -709,7 +710,7 @@ impl HypervisorState {
         vsatp::write(0);
 
         // Setup guest physical address translation (G-stage)
-        hgatp::set(hgatp::Mode::Sv39x4, 0, tvm.page_table_addr >> 12);
+        hgatp::set(hgatp::Mode::Sv39x4, 0, tvm.page_table.root() >> 12);
         let guest_exceptions = (1usize << 0)  // Instruction-address misaligned
             | (1usize << 2)  // Illegal instruction
             | (1usize << 3)  // Breakpoint
@@ -839,8 +840,7 @@ impl HypervisorState {
 
 #[repr(C)]
 pub struct Tvm {
-    page_table_addr: usize,
-    page_table_size: usize,
+    page_table: GuestPageTable,
     state_addr: usize,
     memory_regions: Vec<MemoryRegion, MAX_TVM_MEMORY_REGIONS>,
     state_enum: TvmState,
@@ -862,8 +862,7 @@ impl Tvm {
         state_addr: usize,
     ) -> Self {
         Self {
-            page_table_addr,
-            page_table_size,
+            page_table: GuestPageTable::new(page_table_addr, page_table_size),
             state_addr,
             memory_regions: Vec::new(),
             state_enum: TvmState::TvmInitializing,
@@ -889,8 +888,8 @@ impl Tvm {
         })
     }
 
-    pub(crate) fn page_table(&self) -> (usize, usize) {
-        (self.page_table_addr, self.page_table_size)
+    pub(crate) fn page_table_mut(&mut self) -> &mut GuestPageTable {
+        &mut self.page_table
     }
 
     pub(crate) fn lazy_state_mut(&mut self) -> Option<&mut LazyState> {

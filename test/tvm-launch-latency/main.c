@@ -10,11 +10,12 @@
 #define GUEST_RAM_SIZE         (256UL                *  1024UL * 1024UL)
 #endif
 /*
- * The TSM uses a root and an L1 page, then one L0 table per 2 MiB of guest, and
- * rejects a directory below 16 KiB (MIN_PAGE_DIRECTORY_SIZE, tsm/src/constants.rs).
+ * The TSM's G-stage tables (tsm/src/gpt.rs): the 16 KiB Sv39x4 root, one L1
+ * table per GiB and one L0 table per 2 MiB of guest, plus an L1 and an L0 for
+ * the default devices the TSM maps above 1 GiB at FINALIZE_TVM.
  */
-#define PAGE_TABLES_SIZE       ((2UL + GUEST_RAM_SIZE / (2UL * 1024UL * 1024UL)) * PAGE_SIZE)
-#define PAGE_DIRECTORY_SIZE    (PAGE_TABLES_SIZE > 16UL * 1024UL ? PAGE_TABLES_SIZE : 16UL * 1024UL)
+#define GUEST_L1_TABLES        ((GUEST_RAM_SIZE + (1UL << 30) - 1) >> 30)
+#define PAGE_DIRECTORY_SIZE    ((4UL + GUEST_L1_TABLES + GUEST_RAM_SIZE / (2UL * 1024UL * 1024UL) + 2UL) * PAGE_SIZE)
 /*
  * The measured 0xa5 payload stands in for a kernel and initramfs: half the
  * guest, at most 16 MiB, the size of microVM boot images (SEVeriFast,

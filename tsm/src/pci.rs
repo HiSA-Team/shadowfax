@@ -1,5 +1,8 @@
-//! Standalone/QEMU `virt` only: set up a `pci-serial` (16550) so the TVM can use it.
-//! Nothing else assigns PCI addresses in this setup, so the TSM picks the BAR itself.
+//! QEMU `virt` only: set up a `pci-serial` (16550) so a TVM can use it as its
+//! attestation channel (see devices.rs). Nothing else assigns its BAR before
+//! TVMs run, so the TSM picks it itself, as platform firmware would at boot.
+//! Under Shadowfax the trusted domain reaches only this device's config page
+//! and its I/O page (platform device tree).
 use core::ptr::{read_volatile, write_volatile};
 
 /* QEMU virt fixed windows */

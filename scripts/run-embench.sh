@@ -39,9 +39,9 @@ $CC -c "${CFLAGS[@]}" -DEMBENCH_UART_ADDR=0x$M_UART -DEMBENCH_TEST_ADDR=0x$M_TES
     "$PORT/start.S" -o "$WORK/m-mode/start.o"
 $CC -c "${CFLAGS[@]}" -DEMBENCH_UART_ADDR=0x$M_UART -DEMBENCH_TEST_ADDR=0x$M_TEST \
     "$PORT/runtime.c" -o "$WORK/m-mode/runtime.o"
-$CC -c "${CFLAGS[@]}" -DEMBENCH_SMODE -DEMBENCH_UART_ADDR=0x18000000 \
+$CC -c "${CFLAGS[@]}" -DEMBENCH_SMODE -DEMBENCH_UART_ADDR=0x40000000 \
     "$PORT/start.S" -o "$WORK/s-mode/start.o"
-$CC -c "${CFLAGS[@]}" -DEMBENCH_SMODE -DEMBENCH_UART_ADDR=0x18000000 \
+$CC -c "${CFLAGS[@]}" -DEMBENCH_SMODE -DEMBENCH_UART_ADDR=0x40000000 \
     "$PORT/runtime.c" -o "$WORK/s-mode/runtime.o"
 
 echo "Building M-mode firmware images"

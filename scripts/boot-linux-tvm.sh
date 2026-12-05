@@ -5,7 +5,7 @@
 # user's base initramfs, compiles the guest device tree with the initramfs
 # range, embeds kernel + DTB + initramfs into the standalone TSM and runs it in
 # QEMU. The base initramfs only needs a static BusyBox. The second UART (QEMU
-# pci-serial at 00:01.0, GPA 0x18001000, /dev/ttyS1 in the guest) connects to
+# pci-serial at 00:01.0, GPA 0x40001000, /dev/ttyS1 in the guest) connects to
 # the verifier, which listens on NET_SOCK; QEMU retries until it is up and
 # reconnects after each session:
 #   cargo run -p verifier -- -d database.toml \

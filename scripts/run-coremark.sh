@@ -140,7 +140,7 @@ INITRD_START=$((0x01000000))
 INITRD_END=$((INITRD_START + $(stat -c %s "$INITRD")))
 fdtput -t x "$TVM_DTB" /chosen linux,initrd-start 0 "0x$(printf '%x' "$INITRD_START")"
 fdtput -t x "$TVM_DTB" /chosen linux,initrd-end 0 "0x$(printf '%x' "$INITRD_END")"
-fdtput -t s "$TVM_DTB" /chosen bootargs 'earlycon=uart8250,mmio,0x18000000 console=ttyS0,115200 coremark.mode=linux-tvm'
+fdtput -t s "$TVM_DTB" /chosen bootargs 'earlycon=uart8250,mmio,0x40000000 console=ttyS0,115200 coremark.mode=linux-tvm'
 
 echo "Embedding Linux CoreMark TVM"
 TSM_GUEST_ELF="$KERNEL_ELF" TSM_GUEST_DTB="$TVM_DTB" \

@@ -152,7 +152,7 @@ INITRD_START=$((0x01000000))
 INITRD_END=$((INITRD_START + $(stat -c %s "$INITRD")))
 fdtput -t x "$TVM_DTB" /chosen linux,initrd-start 0 "0x$(printf '%x' "$INITRD_START")"
 fdtput -t x "$TVM_DTB" /chosen linux,initrd-end 0 "0x$(printf '%x' "$INITRD_END")"
-fdtput -t s "$TVM_DTB" /chosen bootargs 'earlycon=uart8250,mmio,0x18000000 console=ttyS0,115200 riscv-tests.mode=linux-tvm-static'
+fdtput -t s "$TVM_DTB" /chosen bootargs 'earlycon=uart8250,mmio,0x40000000 console=ttyS0,115200 riscv-tests.mode=linux-tvm-static'
 
 echo "Embedding Linux RISC-V tests TVM-STATIC"
 TSM_GUEST_ELF="$KERNEL_ELF" TSM_GUEST_DTB="$TVM_DTB" \
@@ -174,7 +174,7 @@ INITRD_START=$((0x01000000))
 INITRD_END=$((INITRD_START + $(stat -c %s "$INITRD")))
 fdtput -t x "$TVM_DTB" /chosen linux,initrd-start 0 "0x$(printf '%x' "$INITRD_START")"
 fdtput -t x "$TVM_DTB" /chosen linux,initrd-end 0 "0x$(printf '%x' "$INITRD_END")"
-fdtput -t s "$TVM_DTB" /chosen bootargs 'earlycon=uart8250,mmio,0x18000000 console=ttyS0,115200 riscv-tests.mode=linux-tvm-lazy'
+fdtput -t s "$TVM_DTB" /chosen bootargs 'earlycon=uart8250,mmio,0x40000000 console=ttyS0,115200 riscv-tests.mode=linux-tvm-lazy'
 
 echo "Embedding Linux RISC-V tests TVM-LAZY"
 TSM_GUEST_ELF="$KERNEL_ELF" TSM_GUEST_DTB="$TVM_DTB" \
