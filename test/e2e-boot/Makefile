@@ -23,7 +23,7 @@ INITRD_START := 0x01000000
 
 TSM := $(ROOT)/target/standalone/$(TARGET_TRIPLET)/$(PROFILE)/tsm
 
-LINUX_TARGET := riscv64gc-unknown-linux-gnu
+LINUX_TARGET := riscv64gc-unknown-linux-musl
 CLIENT       := $(ROOT)/target/$(LINUX_TARGET)/$(PROFILE)/attestation-client
 
 .PHONY: all tsm run clean FORCE

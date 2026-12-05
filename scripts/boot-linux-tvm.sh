@@ -24,7 +24,7 @@ NET_SOCK=${NET_SOCK:-$BUILD_DIR/net.sock}
 QEMU=${QEMU:-qemu-system-riscv64}
 PROFILE=${PROFILE:-debug}
 TARGET_TRIPLET=riscv64imac-unknown-none-elf
-LINUX_TARGET=riscv64gc-unknown-linux-gnu
+LINUX_TARGET=riscv64gc-unknown-linux-musl
 case $PROFILE in
     debug) CARGO_PROFILE=() ;;
     release) CARGO_PROFILE=(--release) ;;

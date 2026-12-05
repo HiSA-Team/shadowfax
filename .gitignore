@@ -36,6 +36,7 @@
 !/shadowfax
 !/test
 !/tsm
+!/verifier
 !/video
 
 # Experiments: keep the scientific results (CSV), the analysis scripts and the

@@ -66,7 +66,7 @@ make -C /path/to/linux O=$PWD/target/linux/guest ARCH=riscv \
     CROSS_COMPILE=riscv64-unknown-linux-gnu- KCONFIG_CONFIG=$PWD/guest/linux/kernel.config -j$(nproc)
 ```
 
-`attestation-client` is built for `riscv64gc-unknown-linux-gnu` (static, see `.cargo/config.toml`);
+`attestation-client` is built for `riscv64gc-unknown-linux-musl` (static, linked by `rust-lld`, no gcc; see `.cargo/config.toml`);
 `boot-linux-tvm.sh` installs it as `/usr/bin/attestation-client`.
 
 In the guest shell (`rcS` has already mounted configfs; the motd repeats these commands):
