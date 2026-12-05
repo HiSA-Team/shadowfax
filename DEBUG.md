@@ -109,7 +109,7 @@ guest:
 KERNEL_ELF=/path/to/vmlinux BASE_INITRD=/path/to/initramfs.cpio.gz scripts/boot-linux-tvm.sh
 ```
 
-Early Linux output uses the TVM UART at guest GPA `0x18000000`. Page-loading diagnostics come from
+Early Linux output uses the TVM UART at guest GPA `0x40000000`. Page-loading diagnostics come from
 the TSM before the Linux console takes over. See [`guest/linux/README.md`](guest/linux/README.md)
 for the guest requirements.
 
