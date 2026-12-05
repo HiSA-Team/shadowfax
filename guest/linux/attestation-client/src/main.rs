@@ -40,6 +40,10 @@ enum Commands {
         report_id: String,
     },
 
+    /// Print `TIMELINE,<event>,<ticks>`: the RISC-V `time` counter, which the
+    /// TVM shares with its host, so guest and host events form one timeline.
+    Mark { event: String },
+
     /// Print a CoVE evidence file (CBOR), e.g. the tsm_reports outblob.
     DumpEvidence {
         #[arg(short, long)]
@@ -124,6 +128,14 @@ fn attest(port: File, report_id: &str, key_algorithm: KeyAlgorithm) -> std::io::
     }
 }
 
+/// The `time` CSR (10 MHz on QEMU virt).
+fn time() -> u64 {
+    let ticks: u64;
+    // SAFETY: rdtime only reads a counter.
+    unsafe { core::arch::asm!("rdtime {}", out(reg) ticks) };
+    ticks
+}
+
 /// Hex bytes, 16 per line, continuation lines indented like the C tool.
 fn print_hex(bytes: &[u8]) {
     for (i, line) in bytes.chunks(16).enumerate() {
@@ -155,6 +167,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(path) => std::fs::write(path, &evidence)?,
                 None => std::io::stdout().write_all(&evidence)?,
             }
+            Ok(())
+        }
+        Commands::Mark { event } => {
+            println!("TIMELINE,{event},{}", time());
             Ok(())
         }
         Commands::DumpEvidence { infile, hexdump } => {
