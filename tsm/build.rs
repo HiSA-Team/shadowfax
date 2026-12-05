@@ -46,7 +46,7 @@ fn main() {
 
     if standalone {
         // User-provided guest: Linux ELF, its DTB and an initramfs.
-        stage_guest_payload("TSM_GUEST_ELF", "../target/linux/guest/vmlinux", "guest.elf");
+        stage_guest_payload("TSM_GUEST_ELF", "../target/guest/linux/vmlinux", "guest.elf");
         stage_guest_payload("TSM_GUEST_DTB", "../target/linux-tvm.dtb", "guest.dtb");
         stage_guest_payload(
             "TSM_GUEST_INITRD",

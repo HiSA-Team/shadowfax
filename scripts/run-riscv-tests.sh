@@ -15,8 +15,8 @@ esac
 BENCHMARKS=(median memcpy multiply qsort rsort)
 SUITE="$ROOT/guest/bare-metal/riscv-tests/benchmarks"
 BASE_INITRD=${BASE_INITRD:-"$ROOT/target/linux-tvm-initramfs.cpio.gz"}
-KERNEL_IMAGE=${KERNEL_IMAGE:-"$ROOT/target/linux/guest/arch/riscv/boot/Image"}
-KERNEL_ELF=${KERNEL_ELF:-"$ROOT/target/linux/guest/vmlinux"}
+KERNEL_IMAGE=${KERNEL_IMAGE:-"$ROOT/target/guest/linux/arch/riscv/boot/Image"}
+KERNEL_ELF=${KERNEL_ELF:-"$ROOT/target/guest/linux/vmlinux"}
 WORK=$(mktemp -d /tmp/shadowfax-riscv-tests.XXXXXX)
 trap 'rm -rf "$WORK"' EXIT
 

@@ -7,7 +7,7 @@ You provide your own kernel and root filesystem. The standalone TSM embeds them 
 these default paths (override with `TSM_GUEST_ELF`, `TSM_GUEST_DTB` and `TSM_GUEST_INITRD`):
 
 ```text
-target/linux/guest/vmlinux               Linux ELF (not Image)
+target/guest/linux/vmlinux               Linux ELF (not Image)
 target/linux-tvm.dtb                     guest device tree
 target/linux-tvm-initramfs.cpio.gz       initramfs
 ```
@@ -86,7 +86,7 @@ Build the kernel. `KCONFIG_CONFIG` and `O` must be absolute paths, because Kbuil
 relative `KCONFIG_CONFIG` inside the `O` directory:
 
 ```sh
-make -C /path/to/linux O=$PWD/target/linux/guest ARCH=riscv \
+make -C /path/to/linux O=$PWD/target/guest/linux ARCH=riscv \
     CROSS_COMPILE=riscv64-unknown-linux-gnu- KCONFIG_CONFIG=$PWD/guest/linux/kernel.config -j$(nproc)
 ```
 

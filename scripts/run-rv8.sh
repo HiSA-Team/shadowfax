@@ -26,8 +26,8 @@ done
 # benchmark artifacts: rv8 suite, initramfs, kernel image, kernel elf
 RV8="$ROOT/guest/linux/rv8-bench"
 BASE_INITRD=${BASE_INITRD:-"$ROOT/target/linux-tvm-initramfs.cpio.gz"}
-KERNEL_IMAGE=${KERNEL_IMAGE:-"$ROOT/target/linux/guest/arch/riscv/boot/Image"}
-KERNEL_ELF=${KERNEL_ELF:-"$ROOT/target/linux/guest/vmlinux"}
+KERNEL_IMAGE=${KERNEL_IMAGE:-"$ROOT/target/guest/linux/arch/riscv/boot/Image"}
+KERNEL_ELF=${KERNEL_ELF:-"$ROOT/target/guest/linux/vmlinux"}
 [[ -f "$RV8/src/aes.c" ]] || { echo "initialize submodules first" >&2; exit 1; }
 for file in "$BASE_INITRD" "$KERNEL_IMAGE" "$KERNEL_ELF"; do
     [[ -f "$file" ]] || { echo "missing artifact: $file" >&2; exit 1; }

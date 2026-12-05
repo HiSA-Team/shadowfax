@@ -218,7 +218,7 @@ configurations (`kernel.config` for Linux 7.1, `busybox.config` for BusyBox 1.38
 device tree. The standalone TSM embeds, by default:
 
 ```text
-target/linux/guest/vmlinux
+target/guest/linux/vmlinux
 target/linux-tvm.dtb
 target/linux-tvm-initramfs.cpio.gz
 ```

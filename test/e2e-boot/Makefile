@@ -8,7 +8,7 @@ include $(ROOT)/config.mk
 BUILD_DIR ?= $(ROOT)/target/e2e-boot
 
 # User-provided Linux ELF and base initramfs (static BusyBox).
-KERNEL_ELF  ?= $(ROOT)/target/linux/guest/vmlinux
+KERNEL_ELF  ?= $(ROOT)/target/guest/linux/vmlinux
 BASE_INITRD ?= $(ROOT)/target/linux-tvm-initramfs.cpio.gz
 
 # Base + shared TVM init (guest/linux/rootfs) + attestation-client + this test's init.

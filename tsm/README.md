@@ -80,7 +80,7 @@ Linux running as a confidential TVM guest is separate from Linux running as Shad
 host. The standalone TSM embeds user-provided inputs at build time, by default:
 
 ```text
-target/linux/guest/vmlinux               (TSM_GUEST_ELF)
+target/guest/linux/vmlinux               (TSM_GUEST_ELF)
 target/linux-tvm.dtb                     (TSM_GUEST_DTB)
 target/linux-tvm-initramfs.cpio.gz       (TSM_GUEST_INITRD)
 ```

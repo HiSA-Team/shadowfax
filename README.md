@@ -17,11 +17,14 @@ the F and D extensions to its userspace.
   host and TVM demonstration.
 - [Setup](SETUP.md): detailed host dependencies, toolchains, keys, Linux, initramfs, Docker, and
   musl instructions.
-- [Linux TVM guest](#boot-linux-as-a-tvm-guest): boot Linux inside a confidential VM.
+- [Linux TVM and remote attestation](LINUX_TVM.md): boot Linux inside a confidential VM, attest
+  it to the verifier and release a secret to it.
+- [Verifier](verifier/README.md): the attestation protocol, the evidence chain and the database.
 - [Linux host](#boot-linux-as-the-untrusted-host): boot Linux in the untrusted supervisor domain.
 - [Multiple TSMs](MULTIPLE_TSMS.md): configure built-in and externally staged relocatable TSMs
   in separate trusted supervisor domains.
 - [DEBUG.md](DEBUG.md): QEMU/GDB startup, synthetic CoVE-H scenarios, and debugger commands.
+- [Status](#status): what is implemented and what is not.
 
 ## Run the attestation example
 
@@ -67,11 +70,15 @@ linker scripts, C headers and QEMU flags read those instead of re-deriving anyth
 
 - `shadowfax/`: M-mode firmware, static domain setup, and the OpenSBI submodule.
 - `tsm/`: trusted security monitor and TVM lifecycle implementation.
-- `common/`: SBI definitions and attestation structures shared by firmware and TSM.
+- `common/`: SBI definitions and attestation structures shared by firmware and TSM, plus the
+  TVM–verifier protocol and session keys (Linux userspace only).
+- `verifier/`: host-side remote attestation verifier, and a two-thread reference example.
 - `guest/bare-metal/`: freestanding TVM workloads, including the attestation guest.
-- `guest/linux/`: Linux TVM kernel, BusyBox, and device-tree source configurations.
+- `guest/linux/`: Linux TVM kernel, BusyBox, and device-tree source configurations, the CoVE guest
+  driver patch, the shared TVM init, and `attestation-client`.
+- `experiments/`: benchmark results (rv8, CoreMark, embench, TVM creation and boot latency).
 - `test/`: standalone launchers, functional tests, GDB scripts, and security scenarios.
-- `scripts/`: host setup, DICE tooling, `layout.py`, and the Linux/QEMU launcher.
+- `scripts/`: host setup, DICE tooling, `layout.py`, the Linux/QEMU launchers, and benchmark runners.
 - `target/`: all generated output. `target/artifacts/` holds the firmware, TSM image and
   signature, and DICE input; `target/platform/<name>/` holds the compiled device tree and the
   `layout.{mk,sh,h,json}` exports generated from it by `scripts/layout.py`.
@@ -118,16 +125,21 @@ them instead of being built implicitly.
 
 ## Boot Linux as a TVM guest
 
-The standalone TSM can boot a Linux kernel as a confidential VS-mode TVM.
-You provide the kernel (an ELF `vmlinux`, not a raw `Image`) and an initramfs; see
-[`guest/linux/README.md`](guest/linux/README.md) for the requirements. Then run:
+The standalone TSM can boot a Linux kernel as a confidential VS-mode TVM. Inside it,
+`attestation-client` gets evidence from the TSM through the kernel's configfs-tsm interface. It
+attests to the host-side verifier over the TVM's second UART and receives a secret, sealed to an
+ephemeral X25519 or ML-KEM-768 key. [LINUX_TVM.md](LINUX_TVM.md) walks through it, from the kernel
+build to the first registration in the verifier's database:
 
 ```sh
-KERNEL_ELF=/path/to/vmlinux BASE_INITRD=/path/to/initramfs.cpio.gz scripts/boot-linux-tvm.sh
+cargo run -p verifier -- -d database.toml -u shadowfax/keys/root_of_trust_pub.bin   # terminal 1
+KERNEL_ELF=/path/to/vmlinux BASE_INITRD=/path/to/initramfs.cpio.gz \
+    scripts/boot-linux-tvm.sh                                                     # terminal 2
 ```
 
 The `standalone` feature is needed because, normally, the TSM behaves like a `trap-handler`
-cooperating with the untrusted domain through the firmware.
+cooperating with the untrusted domain through the firmware. A standalone TSM embeds the guest and
+the platform DICE package at build time, so its evidence carries the full chain.
 
 This is intentionally separate from the Linux host workflow below. The Linux TVM guest runs inside
 the TSM's confidential 256 MiB guest-physical address space; the Linux host runs as Shadowfax's
@@ -152,6 +164,36 @@ QEMU user networking, obtains the guest address through DHCP, and forwards host 
 ```sh
 ssh -p 2222 root@127.0.0.1
 ```
+
+## Status
+
+Implemented:
+
+- M-mode TSM driver on OpenSBI with static root, untrusted and trusted domains; signed and
+  measured TSM images; one or several TSMs.
+- TSM: parts of SUPD, CoVE-H (confidential memory, TVM creation, measured loading, vCPUs) and
+  CoVE-G `GET_EVIDENCE`.
+- DICE layered attestation: platform, TSM and TVM tokens (COSE_Sign1, Ed25519) in one CBOR
+  evidence.
+- Bare-metal TVMs launched by a bare-metal CoVE host, including the attestation guest.
+- Linux 7.1 as a TVM on the standalone TSM, with a configfs-tsm provider for `GET_EVIDENCE`.
+- Remote attestation with secret release: `attestation-client` in the TVM, `verifier` on the host,
+  serial transport. The key is bound by hash in the 64-byte challenge, the session key is X25519 or
+  ML-KEM-768, and the secret is sealed with AES-256-GCM.
+- Benchmarks: rv8, CoreMark, embench, riscv-tests, TVM creation latency, Linux boot latency with
+  attestation.
+
+Not implemented, or limited:
+
+- Linux TVMs run only on the standalone TSM. A Linux host creating a Linux TVM through Shadowfax
+  (CoVE-H from the untrusted domain) is not wired up, so the TSM itself is not measured in that
+  setup (`tsm` measurement all zeros).
+- CoVE-I and interrupt virtualization: the Linux TVM has no PLIC and polls its UARTs.
+- No virtio or network in TVMs: the verifier is reached over a second UART only.
+- Evidence signatures are Ed25519; only the session key exchange is post-quantum (ML-KEM).
+- The verifier serves one TVM at a time and compares measurements by exact match; there is no
+  policy language and no read timeout.
+- The Linux guest driver is an out-of-tree patch for Linux 7.1.
 
 ## Common commands
 
