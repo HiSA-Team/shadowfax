@@ -22,8 +22,9 @@ def _(mo, np, plt):
     EXPERIMENTS = Path(mo.notebook_dir())
 
 
-    def latest(suite, pattern="run-*"):
-        """Newest run directory of an experiment suite that has results."""
+    def latest(suite, pattern="run-[0-9]*"):
+        """Newest timestamped run directory of a suite that has results
+        (named directories such as run-full are never picked)."""
         runs = sorted(p.parent for p in (EXPERIMENTS / suite).glob(f"{pattern}/results.csv"))
         assert runs, f"no {pattern}/results.csv under {EXPERIMENTS / suite}"
         return runs[-1]
@@ -141,6 +142,46 @@ def _(ipc_table, riscv, riscv_dir, write_latex):
 
 
 @app.cell
+def _(latest, pd):
+    # CoreMark score (iterations/s, higher is better): median [q1, q3] over
+    # runs, and the median relative to the pair's baseline (first mode).
+    coremark_dir = latest("coremark")
+    _coremark = pd.read_csv(coremark_dir / "results.csv")
+    assert (_coremark["verification_status"] == 0).all(), "CoreMark validation failed"
+
+    _pairs = {
+        "bare-metal": ("Bare metal", {"m-mode": "M-mode", "s-mode-tvm": "TVM (VS-mode)"}),
+        "linux": ("Linux", {"linux-native": "Native", "linux-tvm": "TVM"}),
+    }
+    _stats = (
+        _coremark.groupby(["pair", "mode"])["iterations_per_second"]
+        .quantile([0.25, 0.5, 0.75])
+        .unstack()
+    )
+
+    _rows = []
+    _lines = [
+        r"\begin{tabular}{llcc}",
+        r"\hline",
+        r"\textbf{Setup} & \textbf{Mode} & \textbf{Iterations/s} & \textbf{Relative} \\ \hline",
+    ]
+    for _pair, (_setup, _modes) in _pairs.items():
+        _base = _stats.loc[(_pair, next(iter(_modes))), 0.5]
+        for _mode, _label in _modes.items():
+            _q1, _med, _q3 = _stats.loc[(_pair, _mode), [0.25, 0.5, 0.75]]
+            _rows.append((_setup, _label, _med, _q1, _q3, _med / _base))
+            _lines.append(
+                f"{_setup} & {_label} & {_med:.1f} [{_q1:.1f}, {_q3:.1f}]"
+                f" & {_med / _base:.3f} \\\\"
+            )
+        _lines.append(r"\hline")
+    _lines.append(r"\end{tabular}")
+    (coremark_dir / "coremark.tex").write_text("\n".join(_lines) + "\n")
+    pd.DataFrame(_rows, columns=["setup", "mode", "median", "q1", "q3", "relative"])
+    return
+
+
+@app.cell
 def _(latest, normalized_bars, pd):
     embench_dir = latest("embench")
     normalized_bars(
@@ -176,7 +217,7 @@ def _(latest, normalized_bars, pd):
 
 @app.cell
 def _(latest, pd):
-    sweep = latest("tvm-launch-latency", "sweep-*")
+    sweep = latest("tvm-launch-latency", "sweep-[0-9]*")
     latency = pd.read_csv(sweep / "results.csv")
     latency["guest_mib"] = latency["guest_ram_size"] // 2**20
     latency["seconds"] = latency["time_ticks"] / 10_000_000  # 10 MHz time CSR
@@ -245,6 +286,40 @@ def _(latency, mean_ci, mib_axis, plt, sweep):
                ncol=3, fontsize="small")
     _fig.savefig(sweep / "operation-latency.pdf", bbox_inches="tight")
     _fig
+    return
+
+
+@app.cell
+def _(latest, pd):
+    # CONVERT_PAGES zeroing: the zeroize crate vs. Zicboz (cbo.zero), both
+    # with Zicbom, median over runs (scripts/run-zeroize-cost.sh).
+    zeroize_dir = latest("convert-zeroize-cost")
+    _zeroize = pd.read_csv(zeroize_dir / "results.csv")
+    _zeroize["ms"] = _zeroize["time_ticks"] / 10_000  # 10 MHz time CSR
+    zeroize_ms = (
+        _zeroize.groupby(["guest_ram_size", "variant"])["ms"].median().unstack()
+    )
+
+
+    def _size(bytes_):
+        mib = bytes_ // 2**20
+        return f"{mib // 1024}\\,GiB" if mib >= 1024 else f"{mib}\\,MiB"
+
+
+    _lines = [
+        r"\begin{tabular}{rrrr}",
+        r"\hline",
+        r"\textbf{Size} & \textbf{\texttt{zeroize} [ms]} & \textbf{\texttt{Zicboz} [ms]}"
+        r" & \textbf{Speedup} \\ \hline",
+    ]
+    for _bytes, _row in zeroize_ms.iterrows():
+        _plain, _cbo = _row["zeroize+zicbom"], _row["zicboz+zicbom"]
+        _lines.append(
+            f"{_size(_bytes)} & {_plain:.1f} & {_cbo:.1f} & {_plain / _cbo:.2f}$\\times$ \\\\"
+        )
+    _lines += [r"\hline", r"\end{tabular}"]
+    (zeroize_dir / "zeroize.tex").write_text("\n".join(_lines) + "\n")
+    zeroize_ms.assign(speedup=zeroize_ms["zeroize+zicbom"] / zeroize_ms["zicboz+zicbom"])
     return
 
 
