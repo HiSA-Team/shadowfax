@@ -323,6 +323,217 @@ def _(latest, pd):
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    # Full lifecycle
+    """)
+    return
+
+
+@app.cell
+def _(np, pd, plt):
+    # End-to-end lifecycle (scripts/run-linux-tvm-lifecycle.sh): one stacked bar
+    # per mode, median seconds per phase. The workload (load, compress, hash)
+    # has one colour in both modes; TVM-only phases get their own.
+    LIFECYCLE_SEGMENTS = {  # phase: (label, colour), in timeline order
+        "create": ("Creation", "#4c72b0"),
+        "boot": ("Boot", "#8c8c8c"),
+        "attest": ("Attestation", "#dd8452"),
+        "decrypt": ("Decryption", "#c44e52"),
+        "workload": ("Workload", "#55a868"),
+        "other": ("Init scripts", "#d9d9d9"),
+        "terminate": ("Termination", "#8172b3"),
+        "destroy": ("Destruction", "#937860"),
+        "reclaim": ("Reclamation", "#da8bc3"),
+    }
+    LIFECYCLE_MODES = {"native": "Native Linux", "tvm": "Linux TVM"}
+
+    # Phase: (start event, end event) per mode, from the TIMELINE events the
+    # host launcher, attestation-client and dummy-workload print. `reset` is
+    # tick 0: the time CSR counts from machine reset.
+    _common = {
+        "workload": ("workload_start", "workload_end"),
+        "load": ("workload_start", "payload_loaded"),
+        "hash": ("compress_end", "hash_end"),
+    }
+    LIFECYCLE_PHASES = {
+        "native": _common | {
+            "boot": ("reset", "guest_userspace"),
+            "compress": ("payload_loaded", "compress_end"),
+            "total": ("reset", "guest_poweroff"),
+        },
+        "tvm": _common | {
+            "create": ("create_start", "create_end"),
+            "boot": ("run_start", "guest_userspace"),
+            "attest": ("attest_start", "attest_end"),
+            "decrypt": ("payload_loaded", "decrypt_end"),
+            "compress": ("decrypt_end", "compress_end"),
+            "terminate": ("guest_poweroff", "run_end"),
+            "destroy": ("run_end", "destroy_end"),
+            "reclaim": ("destroy_end", "reclaim_end"),
+            "total": ("create_start", "reclaim_end"),
+        },
+    }
+
+
+    def lifecycle_phases(events):
+        """Seconds per mode, payload size, run and phase, from the recorded
+        TIMELINE events (scripts/run-linux-tvm-lifecycle.sh)."""
+        ticks = events.pivot_table(index=["mode", "payload_mib", "run"], columns="event",
+                                   values="ticks", aggfunc="first")
+        ticks["reset"] = 0
+        rows = []
+        for (mode, mib, run), t in ticks.iterrows():
+            for phase, (start, end) in LIFECYCLE_PHASES[mode].items():
+                rows.append((mode, mib, run, phase, (t[end] - t[start]) / 10_000_000))
+        return pd.DataFrame(rows, columns=["mode", "payload_mib", "run", "phase", "seconds"])
+
+
+    def lifecycle_segments(results):
+        """Median seconds per mode (rows) and plot segment (columns). The
+        workload segment excludes decryption, and `other` is what the total
+        holds beyond the named phases (init scripts, process start)."""
+        med = results.groupby(["mode", "phase"])["seconds"].median().unstack()
+        seg = pd.DataFrame(index=med.index)
+        for phase in LIFECYCLE_SEGMENTS:
+            if phase in med:
+                seg[phase] = med[phase]
+        seg = seg.fillna(0.0)
+        seg["workload"] -= seg.get("decrypt", 0.0)
+        seg["other"] = (med["total"] - seg.drop(columns="other", errors="ignore").sum(axis=1)).clip(lower=0)
+        return seg[[p for p in LIFECYCLE_SEGMENTS if p in seg]], med["total"]
+
+
+    def lifecycle_plot(results, path):
+        seg, total = lifecycle_segments(results)
+        modes = [m for m in LIFECYCLE_MODES if m in seg.index]
+        y = np.arange(len(modes))[::-1]
+        left = np.zeros(len(modes))
+
+        fig, ax = plt.subplots(figsize=(6, 3.5))
+        for phase, (label, colour) in LIFECYCLE_SEGMENTS.items():
+            if phase not in seg:
+                continue
+            widths = seg.loc[modes, phase].to_numpy()
+            ax.barh(y, widths, left=left, color=colour, edgecolor="white", height=0.6, label=label)
+            for yi, start, width, mode in zip(y, left, widths, modes):
+                share = width / total[mode]
+                if share >= 0.07:  # label segments wide enough to hold it
+                    ax.text(start + width / 2, yi, f"{width:.1f} s\n{share:.0%}",
+                            ha="center", va="center", fontsize="small")
+            left += widths
+        for yi, end in zip(y, left):
+            ax.text(end + 0.2, yi, f"{end:.1f} s", va="center", fontweight="bold")
+        ax.set_yticks(y, [LIFECYCLE_MODES[m] for m in modes])
+        ax.set_xlabel("Median time [s]")
+        ax.set_xlim(0, left.max() * 1.15)
+        ax.grid(axis="x", linestyle="--", alpha=0.4)
+        ax.set_axisbelow(True)
+        ax.set_title(f"Linux TVM lifecycle, {results['payload_mib'].iloc[0]} MiB payload")
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=3, frameon=False)
+        fig.savefig(path, bbox_inches="tight")
+        return fig
+
+    return lifecycle_phases, lifecycle_plot, lifecycle_segments
+
+
+@app.cell
+def _(latest, lifecycle_phases, lifecycle_plot, lifecycle_segments, pd):
+    # The figure shows one payload size; the table below covers the sweep.
+    LIFECYCLE_PLOT_MIB = 16
+    lifecycle_dir = latest("linux-tvm-lifecycle")
+    lifecycle = lifecycle_phases(pd.read_csv(lifecycle_dir / "results.csv"))
+    _plotted = lifecycle[lifecycle["payload_mib"] == LIFECYCLE_PLOT_MIB]
+    assert not _plotted.empty, f"no {LIFECYCLE_PLOT_MIB} MiB payload in {lifecycle_dir}"
+    lifecycle_plot(_plotted, lifecycle_dir / "lifecycle.pdf")
+    lifecycle_segments(_plotted)[0].round(3)
+    return lifecycle, lifecycle_dir
+
+
+@app.cell
+def _(lifecycle, lifecycle_dir, lifecycle_segments, pd):
+    # Median seconds per phase and payload size, both modes. Teardown is
+    # termination + destruction + reclamation; totals also hold the init
+    # scripts, so the phase columns do not add up to them exactly.
+    _rows = {}
+    for _mib, _results in lifecycle.groupby("payload_mib"):
+        _seg, _total = lifecycle_segments(_results)
+        _n, _t = _seg.loc["native"], _seg.loc["tvm"]
+        _rows[_mib] = {
+            "native_workload": _n["workload"],
+            "native_total": _total["native"],
+            "create": _t["create"],
+            "boot": _t["boot"],
+            "attest": _t["attest"],
+            "decrypt": _t["decrypt"],
+            "workload": _t["workload"],
+            "teardown": _t["terminate"] + _t["destroy"] + _t["reclaim"],
+            "tvm_total": _total["tvm"],
+            "slowdown": _total["tvm"] / _total["native"],
+        }
+    lifecycle_table = pd.DataFrame.from_dict(_rows, orient="index").rename_axis("payload_mib")
+
+    # Each phase as "seconds (share of its mode's total)".
+    def _cell(seconds, total):
+        return f"{seconds:.2f} ({100 * seconds / total:.0f}\\%)"
+
+
+    _tvm_phases = ["create", "boot", "attest", "decrypt", "workload", "teardown"]
+    _lines = [
+        r"\begin{tabular}{r|rr|rrrrrrr|r}",
+        r"\hline",
+        r" & \multicolumn{2}{c|}{\textbf{Native}} & \multicolumn{7}{c|}{\textbf{TVM}} & \\",
+        r"\textbf{Payload} & Workload & Total & Create & Boot & Attest & Decrypt"
+        r" & Workload & Teardown & Total & \textbf{Slowdown} \\ \hline",
+    ]
+    for _mib, _r in lifecycle_table.iterrows():
+        _cells = [_cell(_r["native_workload"], _r["native_total"]), f"{_r['native_total']:.2f}"]
+        _cells += [_cell(_r[p], _r["tvm_total"]) for p in _tvm_phases]
+        _cells += [f"{_r['tvm_total']:.2f}", f"{_r['slowdown']:.2f}$\\times$"]
+        _lines.append(f"{_mib}\\,MiB & " + " & ".join(_cells) + r" \\")
+    _lines += [r"\hline", r"\end{tabular}"]
+    (lifecycle_dir / "lifecycle.tex").write_text("\n".join(_lines) + "\n")
+    lifecycle_table.round(3)
+    return
+
+
+@app.cell
+def _(lifecycle, lifecycle_dir, plt):
+    # Total lifecycle latency against payload size: median with first and
+    # third quartiles per mode, and the TVM slowdown above each TVM point.
+    _totals = (
+        lifecycle[lifecycle["phase"] == "total"]
+        .groupby(["mode", "payload_mib"])["seconds"]
+        .quantile([0.25, 0.5, 0.75])
+        .unstack()
+    )
+    _sizes = sorted(lifecycle["payload_mib"].unique())
+
+    _fig, _ax = plt.subplots(figsize=(6, 3.5))
+    for _mode, _label, _marker in [("native", "Native Linux", "s"), ("tvm", "Linux TVM", "o")]:
+        _s = _totals.loc[_mode].reindex(_sizes)
+        _ax.errorbar(_sizes, _s[0.5], yerr=[_s[0.5] - _s[0.25], _s[0.75] - _s[0.5]],
+                     marker=_marker, capsize=3, label=_label)
+    for _mib in _sizes:
+        _tvm, _native = _totals.loc[("tvm", _mib), 0.5], _totals.loc[("native", _mib), 0.5]
+        _ax.annotate(f"{_tvm / _native:.1f}$\\times$", (_mib, _tvm), textcoords="offset points",
+                     xytext=(0, 6), ha="center")
+    _ax.set_xscale("log", base=2)
+    _ax.set_xticks(_sizes, labels=_sizes)
+    _ax.minorticks_off()
+    _ax.set_ylim(0, _totals[0.75].max() * 1.15)  # room for the slowdown labels
+    _ax.set_xlabel("Payload [MiB]")
+    _ax.set_ylabel("Median end-to-end time [s]")
+    _ax.set_title("End-to-end latency vs. payload size")
+    _ax.grid(linestyle="--", alpha=0.4)
+    _ax.legend()
+    _fig.tight_layout()
+    _fig.savefig(lifecycle_dir / "lifecycle-latency.pdf")
+    _fig
+    return
+
+
 @app.cell
 def _():
     return
