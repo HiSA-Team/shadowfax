@@ -20,7 +20,6 @@ the F and D extensions to its userspace.
 - [Linux TVM and remote attestation](LINUX_TVM.md): boot Linux inside a confidential VM, attest
   it to the verifier and release a secret to it.
 - [Verifier](verifier/README.md): the attestation protocol, the evidence chain and the database.
-- [Linux host](#boot-linux-as-the-untrusted-host): boot Linux in the untrusted supervisor domain.
 - [Multiple TSMs](MULTIPLE_TSMS.md): configure built-in and externally staged relocatable TSMs
   in separate trusted supervisor domains.
 - [DEBUG.md](DEBUG.md): QEMU/GDB startup, synthetic CoVE-H scenarios, and debugger commands.
@@ -140,30 +139,6 @@ KERNEL_ELF=/path/to/vmlinux BASE_INITRD=/path/to/initramfs.cpio.gz \
 The `standalone` feature is needed because, normally, the TSM behaves like a `trap-handler`
 cooperating with the untrusted domain through the firmware. A standalone TSM embeds the guest and
 the platform DICE package at build time, so its evidence carries the full chain.
-
-This is intentionally separate from the Linux host workflow below. The Linux TVM guest runs inside
-the TSM's confidential 256 MiB guest-physical address space; the Linux host runs as Shadowfax's
-untrusted supervisor domain.
-
-## Boot Linux as the untrusted host
-
-Prepare these local artifacts as described in [SETUP.md](SETUP.md#linux-untrusted-host):
-
-- `linux/host/arch/riscv/boot/Image`
-- `bin/linux-host-initramfs.cpio.gz`
-
-Then run:
-
-```sh
-./scripts/run-linux.sh
-```
-
-The script validates the kernel, initramfs, and DTB address ranges, rebuilds the firmware, starts
-QEMU user networking, obtains the guest address through DHCP, and forwards host port 2222 to SSH:
-
-```sh
-ssh -p 2222 root@127.0.0.1
-```
 
 ## Status
 
