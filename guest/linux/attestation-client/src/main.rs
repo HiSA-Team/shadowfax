@@ -29,6 +29,11 @@ enum Commands {
         /// Session key: x25519 or mlkem (ML-KEM-768, post-quantum).
         #[arg(short, long, default_value_t = KeyAlgorithm::X25519)]
         key_algorithm: KeyAlgorithm,
+
+        /// Print a TIMELINE mark after each protocol step, and the message
+        /// sizes, on stderr (stdout carries the secret).
+        #[arg(long, default_value_t = false)]
+        timeline: bool,
     },
 
     /// For testing: evidence for a local random challenge (no key, no verifier).
@@ -100,7 +105,16 @@ fn open_serial(path: &Path) -> std::io::Result<File> {
 ///   TVM -> Hello, verifier -> Nonce,
 ///   TVM -> Evidence { evidence, public_key, key_algorithm },
 ///   verifier -> Result { key_share, secret } | Error(code), TVM -> Finish
-fn attest(port: File, report_id: &str, key_algorithm: KeyAlgorithm) -> std::io::Result<Vec<u8>> {
+///
+/// With `timeline`, prints `TIMELINE,attest_<step>,<ticks>` after each step
+/// and `ATTEST_SIZES,<evidence>,<public key>,<key share>,<sealed secret>` on
+/// stderr (scripts/run-attestation-latency.sh).
+fn attest(port: File, report_id: &str, key_algorithm: KeyAlgorithm, timeline: bool) -> std::io::Result<Vec<u8>> {
+    let mark = |step: &str| {
+        if timeline {
+            eprintln!("TIMELINE,attest_{step},{}", time());
+        }
+    };
     let mut tx = port.try_clone()?;
     let mut rx = BufReader::new(port);
 
@@ -108,20 +122,31 @@ fn attest(port: File, report_id: &str, key_algorithm: KeyAlgorithm) -> std::io::
     let Message::Nonce(nonce) = receive(&mut rx)? else {
         return Err(Error::other("expected Nonce"));
     };
+    mark("nonce");
 
     // Fresh key for this session: used once, then dropped (and zeroized).
     // The signed evidence binds its hash, through the challenge; the key
     // itself travels next to the evidence.
     let (tvm_key, public_key) = TvmKey::generate(key_algorithm);
+    mark("keygen");
     let evidence = tsm_evidence(report_id, &challenge(&nonce, &public_key))?;
+    mark("evidence");
+    let evidence_size = evidence.len();
     send(&mut tx, &Message::Evidence { evidence, public_key: public_key.clone(), key_algorithm })?;
+    mark("sent");
 
     // Let the verifier close only once the reply is in.
     let reply = receive(&mut rx)?;
+    mark("reply");
     send(&mut tx, &Message::Finish)?;
     match reply {
         Message::Result { key_share, secret } => {
-            tvm_key.open(&public_key, &nonce, &key_share, &secret).map_err(Error::other)
+            if timeline {
+                eprintln!("ATTEST_SIZES,{evidence_size},{},{},{}", public_key.len(), key_share.len(), secret.len());
+            }
+            let secret = tvm_key.open(&public_key, &nonce, &key_share, &secret).map_err(Error::other);
+            mark("unsealed");
+            secret
         }
         Message::Error(code) => Err(Error::other(format!("verifier rejected the evidence (code {code})"))),
         other => Err(Error::other(format!("expected Result, got {other:?}"))),
@@ -152,8 +177,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Attest { device, report_id, key_algorithm } => {
-            let secret = attest(open_serial(&device)?, &report_id, key_algorithm)?;
+        Commands::Attest { device, report_id, key_algorithm, timeline } => {
+            let secret = attest(open_serial(&device)?, &report_id, key_algorithm, timeline)?;
             std::io::stdout().write_all(&secret)?;
             Ok(())
         }
