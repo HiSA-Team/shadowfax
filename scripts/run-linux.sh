@@ -91,10 +91,6 @@ case "$INITRAMFS_IMAGE_PATH" in
     *) die "unsupported initramfs format; use .cpio or .cpio.gz" ;;
 esac
 
-for tool in fdtput make od "${QEMU:-qemu-system-riscv64}" stat tr; do
-    command -v "$tool" >/dev/null || die "required command not found: $tool"
-done
-
 mkdir -p "$PROJECT_ROOT/target/linux-launcher"
 RUN_LINUX_TMP=$(mktemp -d "$PROJECT_ROOT/target/linux-launcher/run.XXXXXX")
 trap 'rm -rf -- "$RUN_LINUX_TMP"' EXIT

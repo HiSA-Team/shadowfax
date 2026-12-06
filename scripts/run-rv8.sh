@@ -19,10 +19,6 @@ BENCHMARKS=(aes bigint dhrystone miniz norx primes qsort sha512)
 
 [[ $RUNS =~ ^[1-9][0-9]*$ ]] || { echo "usage: $0 [runs] [output-directory]" >&2; exit 2; }
 
-for tool in "${RV_PREFIX}gcc" "${RV_PREFIX}g++" cargo cpio dtc fdtput gzip qemu-system-riscv64 taskset; do
-    command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 1; }
-done
-
 # benchmark artifacts: rv8 suite, initramfs, kernel image, kernel elf
 RV8="$ROOT/guest/linux/rv8-bench"
 BASE_INITRD=${BASE_INITRD:-"$ROOT/target/linux-tvm-initramfs.cpio.gz"}

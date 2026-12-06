@@ -23,11 +23,6 @@ LINUX_TARGET=riscv64gc-unknown-linux-musl
 
 [[ $RUNS =~ ^[1-9][0-9]*$ ]] || { echo "usage: $0 [runs] [output-directory]" >&2; exit 2; }
 [[ $PROFILE == debug || $PROFILE == release ]] || { echo "PROFILE: debug or release" >&2; exit 2; }
-for tool in cargo cpio dtc fdtput gzip make qemu-system-riscv64 taskset timeout; do
-    command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 1; }
-done
-"${PYTHON3:-python3}" -c 'import libfdt' 2>/dev/null ||
-    { echo "layout.py needs libfdt: activate the venv (requirements.txt)" >&2; exit 1; }
 
 BASE_INITRD=${BASE_INITRD:-"$ROOT/target/linux-tvm-initramfs.cpio.gz"}
 KERNEL_IMAGE=${KERNEL_IMAGE:-"$ROOT/target/guest/linux/arch/riscv/boot/Image"}

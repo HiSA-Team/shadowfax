@@ -59,9 +59,6 @@ to_bytes() {
 [[ ! -e "$OUT" ]] || { echo "output already exists: $OUT" >&2; exit 1; }
 
 for variant in $VARIANTS; do rustflags_for "$variant" >/dev/null; done
-for tool in make qemu-system-riscv64 taskset timeout "$PYTHON3"; do
-    command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 1; }
-done
 for file in "$ROOT/shadowfax/keys/privatekey.pem" \
             "$ROOT/shadowfax/keys/root_of_trust_priv.bin" \
             "$ROOT/shadowfax/keys/root_of_trust_pub.bin"; do
