@@ -66,7 +66,7 @@ In one terminal, start the verifier. It listens on `target/verifier.sock` by def
 socket `boot-linux-tvm.sh` connects to:
 
 ```sh
-cargo run -p verifier -- -d experiments/boot-latency/database.toml \
+cargo run -p verifier -- -d experiments/linux-tvm-lifecycle/database.toml \
     -u shadowfax/keys/root_of_trust_pub.bin
 ```
 
@@ -127,12 +127,17 @@ The `tvm` value changes whenever the kernel, the DTB, the initramfs or the clien
 including after a `git pull` that touches `attestation-client` or `guest/linux/rootfs`. Register
 again after rebuilding. `platform` changes with `make firmware`.
 
-## 6. Boot latency experiment
+## 6. Lifecycle experiment
 
-`scripts/run-linux-boot-latency.sh` runs the same kernel and initramfs natively and as a TVM. In
-TVM mode it attests at boot. It records the time from QEMU launch to userspace and to secret
-receipt, over N boots per mode. See
-[`experiments/boot-latency/README.md`](experiments/boot-latency/README.md).
+`scripts/run-linux-tvm-lifecycle.sh` runs the same kernel, initramfs and workload natively on QEMU
+and as a TVM under Shadowfax (firmware, signed TSM and the host launcher in `test/linux-tvm`). In
+TVM mode the guest attests at boot before running the workload. Every phase is timed separately on
+the shared `time` CSR: creation, boot, attestation, workload, termination, destruction and
+reclamation. See
+[`experiments/linux-tvm-lifecycle/README.md`](experiments/linux-tvm-lifecycle/README.md).
+
+Under Shadowfax the `tsm` measurement is real (not zeros), so the lifecycle TVM needs its own
+database entry, separate from the standalone one used in section 4.
 
 ## Troubleshooting
 

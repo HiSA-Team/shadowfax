@@ -76,7 +76,7 @@ linker scripts, C headers and QEMU flags read those instead of re-deriving anyth
 - `guest/bare-metal/`: freestanding TVM workloads, including the attestation guest.
 - `guest/linux/`: Linux TVM kernel, BusyBox, and device-tree source configurations, the CoVE guest
   driver patch, the shared TVM init, and `attestation-client`.
-- `experiments/`: benchmark results (rv8, CoreMark, embench, TVM creation and boot latency).
+- `experiments/`: benchmark results (rv8, CoreMark, embench, TVM creation latency, Linux TVM lifecycle).
 - `test/`: standalone launchers, functional tests, GDB scripts, and security scenarios.
 - `scripts/`: host setup, DICE tooling, `layout.py`, the Linux/QEMU launchers, and benchmark runners.
 - `target/`: all generated output. `target/artifacts/` holds the firmware, TSM image and
@@ -180,8 +180,8 @@ Implemented:
 - Remote attestation with secret release: `attestation-client` in the TVM, `verifier` on the host,
   serial transport. The key is bound by hash in the 64-byte challenge, the session key is X25519 or
   ML-KEM-768, and the secret is sealed with AES-256-GCM.
-- Benchmarks: rv8, CoreMark, embench, riscv-tests, TVM creation latency, Linux boot latency with
-  attestation.
+- Benchmarks: rv8, CoreMark, embench, riscv-tests, TVM creation latency, end-to-end Linux TVM
+  lifecycle (creation, boot, attestation, workload, teardown).
 
 Not implemented, or limited:
 

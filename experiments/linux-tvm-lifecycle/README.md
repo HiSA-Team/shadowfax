@@ -16,15 +16,36 @@ against the same Linux and workload booted directly on QEMU:
 
 Times come from the RISC-V `time` CSR (10 MHz), which the TVM shares with its
 host, so host and guest events are on one clock. Native `boot` includes OpenSBI.
+Both modes use one CPU, the same kernel, the same reproducible initramfs
+(stripped static `attestation-client`) and the same workload; QEMU is pinned to
+host logical CPU 0.
+
+Build the guest Linux artifacts described in
+[LINUX_TVM.md](../../LINUX_TVM.md) (kernel and base initramfs), activate the
+venv (`layout.py` needs libfdt), then run ten boots per mode:
 
 ```sh
 scripts/run-linux-tvm-lifecycle.sh 10
 ```
 
 The firmware and TSM are built with `PROFILE=release` by default. The verifier
-reads `experiments/linux-tvm-lifecycle/database.toml`; on the first run the TVM
-is unknown and `verifier.log` prints its measurements (see
-[LINUX_TVM.md](../../LINUX_TVM.md#5-first-run-register-the-tvm)).
+reads `experiments/linux-tvm-lifecycle/database.toml` (override with
+`DATABASE=`; not in git). On the first run the TVM is unknown: the script stops
+and `verifier.log` prints its measurements. Add them as an entry with a hex
+secret and run again:
+
+```toml
+[[measurements]]
+name = "linux-tvm-lifecycle"
+platform = "…"
+tsm = "…"   # measured by Shadowfax: not zeros, unlike a standalone TSM
+tvm = "…"
+secret = "746f7020736563726574"
+```
+
+The `tvm` value changes with the kernel, the initramfs (including the workload)
+and the client; `platform` and `tsm` change with `make firmware`. See also
+[LINUX_TVM.md](../../LINUX_TVM.md#5-first-run-register-the-tvm).
 
 Each run directory holds `results.csv` (mode, run, phase, seconds),
 `covh.csv` (CoVE-H call counts and time per run), `summary.csv` (mean and

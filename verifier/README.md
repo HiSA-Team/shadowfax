@@ -7,7 +7,7 @@ is `guest/linux/attestation-client`; the shared protocol is `common::protocol`.
 
 ```sh
 cargo run --release -p verifier -- \
-    -d experiments/boot-latency/database.toml \
+    -d experiments/linux-tvm-lifecycle/database.toml \
     -u shadowfax/keys/root_of_trust_pub.bin
 ```
 
