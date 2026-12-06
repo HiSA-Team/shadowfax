@@ -222,9 +222,11 @@ def _(latest, pd):
     latency["guest_mib"] = latency["guest_ram_size"] // 2**20
     latency["seconds"] = latency["time_ticks"] / 10_000_000  # 10 MHz time CSR
 
-    # Student t for 9 degrees of freedom: every size runs 10 times.
-    T95 = 2.262
-    assert (latency.groupby("guest_mib")["seq"].nunique() == 10).all()
+    # Two-sided 95% Student t for n - 1 degrees of freedom, where n is the
+    # number of runs, the same for every guest size.
+    _runs = latency.groupby("guest_mib")["seq"].nunique().unique()
+    assert len(_runs) == 1, f"uneven run counts per guest size: {_runs}"
+    T95 = {10: 2.262, 30: 2.045}[int(_runs[0])]
 
 
     def mean_ci(frame, by):
@@ -425,7 +427,7 @@ def _(np, pd, plt):
             left += widths
         for yi, end in zip(y, left):
             ax.text(end + 0.2, yi, f"{end:.1f} s", va="center", fontweight="bold")
-        ax.set_yticks(y, [LIFECYCLE_MODES[m] for m in modes])
+        ax.set_yticks(y, [LIFECYCLE_MODES[m] for m in modes], rotation=90, va="center")
         ax.set_xlabel("Median time [s]")
         ax.set_xlim(0, left.max() * 1.15)
         ax.grid(axis="x", linestyle="--", alpha=0.4)
@@ -461,6 +463,7 @@ def _(lifecycle, lifecycle_dir, lifecycle_segments, pd):
         _seg, _total = lifecycle_segments(_results)
         _n, _t = _seg.loc["native"], _seg.loc["tvm"]
         _rows[_mib] = {
+            "native_boot": _n["boot"],
             "native_workload": _n["workload"],
             "native_total": _total["native"],
             "create": _t["create"],
@@ -474,25 +477,45 @@ def _(lifecycle, lifecycle_dir, lifecycle_segments, pd):
         }
     lifecycle_table = pd.DataFrame.from_dict(_rows, orient="index").rename_axis("payload_mib")
 
-    # Each phase as "seconds (share of its mode's total)".
-    def _cell(seconds, total):
-        return f"{seconds:.2f} ({100 * seconds / total:.0f}\\%)"
+    # Transposed for a single column: one row per phase, one column per
+    # payload size. Each phase cell is "seconds (share of its mode's total)".
+    _sizes = list(lifecycle_table.index)
+    _t = lifecycle_table
 
 
-    _tvm_phases = ["create", "boot", "attest", "decrypt", "workload", "teardown"]
+    def _row(label, cells):
+        return f"{label} & " + " & ".join(cells) + r" \\"
+
+
+    def _section(name):
+        return f"\\multicolumn{{{len(_sizes) + 1}}}{{l}}{{\\textit{{{name}}}}} \\\\"
+
+
+    def _share(phase, total):
+        return [f"{_t.at[m, phase]:.2f} ({100 * _t.at[m, phase] / _t.at[m, total]:.0f}\\%)"
+                for m in _sizes]
+
+
     _lines = [
-        r"\begin{tabular}{r|rr|rrrrrrr|r}",
+        r"\begin{tabular}{l" + "r" * len(_sizes) + "}",
         r"\hline",
-        r" & \multicolumn{2}{c|}{\textbf{Native}} & \multicolumn{7}{c|}{\textbf{TVM}} & \\",
-        r"\textbf{Payload} & Workload & Total & Create & Boot & Attest & Decrypt"
-        r" & Workload & Teardown & Total & \textbf{Slowdown} \\ \hline",
+        _row(r"\textbf{Phase [s]}", [f"\\textbf{{{m}\\,MiB}}" for m in _sizes]) + r" \hline",
+        _section("Linux TVM"),
+        _row("Create", _share("create", "tvm_total")),
+        _row("Boot", _share("boot", "tvm_total")),
+        _row("Attest", _share("attest", "tvm_total")),
+        _row("Decrypt", _share("decrypt", "tvm_total")),
+        _row("Workload", _share("workload", "tvm_total")),
+        _row("Teardown", _share("teardown", "tvm_total")),
+        _row(r"\textbf{Total}", [f"\\textbf{{{_t.at[m, 'tvm_total']:.2f}}}" for m in _sizes]) + r" \hline",
+        _section("Native Linux"),
+        _row("Boot", _share("native_boot", "native_total")),
+        _row("Workload", _share("native_workload", "native_total")),
+        _row(r"\textbf{Total}", [f"\\textbf{{{_t.at[m, 'native_total']:.2f}}}" for m in _sizes]) + r" \hline",
+        _row(r"\textbf{Slowdown}", [f"{_t.at[m, 'slowdown']:.2f}$\\times$" for m in _sizes]),
+        r"\hline",
+        r"\end{tabular}",
     ]
-    for _mib, _r in lifecycle_table.iterrows():
-        _cells = [_cell(_r["native_workload"], _r["native_total"]), f"{_r['native_total']:.2f}"]
-        _cells += [_cell(_r[p], _r["tvm_total"]) for p in _tvm_phases]
-        _cells += [f"{_r['tvm_total']:.2f}", f"{_r['slowdown']:.2f}$\\times$"]
-        _lines.append(f"{_mib}\\,MiB & " + " & ".join(_cells) + r" \\")
-    _lines += [r"\hline", r"\end{tabular}"]
     (lifecycle_dir / "lifecycle.tex").write_text("\n".join(_lines) + "\n")
     lifecycle_table.round(3)
     return
@@ -531,6 +554,33 @@ def _(lifecycle, lifecycle_dir, plt):
     _fig.tight_layout()
     _fig.savefig(lifecycle_dir / "lifecycle-latency.pdf")
     _fig
+    return
+
+
+@app.cell
+def _(latest, mo, pd):
+    # Attestation latency per protocol step, X25519 against ML-KEM-768
+    # (scripts/run-attestation-latency.sh): median milliseconds over runs.
+    ATTEST_STEPS = {  # step: (start event, end event), printed by attestation-client
+        "hello": ("attest_start", "attest_nonce"),  # process start, Hello -> Nonce
+        "keygen": ("attest_nonce", "attest_keygen"),  # session key pair
+        "evidence": ("attest_keygen", "attest_evidence"),  # TSM, through configfs-tsm
+        "send": ("attest_evidence", "attest_sent"),  # evidence and key to the verifier
+        "reply": ("attest_sent", "attest_reply"),  # appraisal, sealing, reply
+        "unseal": ("attest_reply", "attest_unsealed"),  # open the sealed secret
+        "total": ("attest_start", "attest_end"),
+    }
+    attestation_dir = latest("attestation-latency")
+    _ticks = pd.read_csv(attestation_dir / "results.csv").pivot_table(
+        index=["algorithm", "run"], columns="event", values="ticks", aggfunc="first")
+    _ms = pd.DataFrame({step: (_ticks[end] - _ticks[start]) / 10_000
+                        for step, (start, end) in ATTEST_STEPS.items()})
+    attestation_ms = _ms.groupby("algorithm").median().T[["x25519", "mlkem"]]
+    attestation_ms["mlkem - x25519"] = attestation_ms["mlkem"] - attestation_ms["x25519"]
+    attestation_ms["mlkem / x25519"] = attestation_ms["mlkem"] / attestation_ms["x25519"]
+    # Bytes on the wire: evidence, TVM public key, verifier key share, sealed secret.
+    _sizes = pd.read_csv(attestation_dir / "sizes.csv").set_index("algorithm")
+    mo.vstack([attestation_ms.round(2), _sizes])
     return
 
 
