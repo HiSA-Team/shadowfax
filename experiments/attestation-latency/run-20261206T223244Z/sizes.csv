@@ -1,0 +1,3 @@
+algorithm,evidence,public_key,key_share,sealed_secret
+x25519,989,32,32,35
+mlkem,989,1184,1088,35
