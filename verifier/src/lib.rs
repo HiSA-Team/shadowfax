@@ -61,6 +61,8 @@ pub struct Entry {
 /// ```
 #[derive(Deserialize)]
 pub struct Database {
+    /// Empty (or absent) until the first TVM is registered.
+    #[serde(default)]
     pub measurements: Vec<Entry>,
 }
 
