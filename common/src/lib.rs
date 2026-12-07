@@ -1,4 +1,290 @@
-#![no_std]
+// no_std for the firmware and TSM; the `std` feature adds helpers for Linux
+// userspace (verifier, attestation-client).
+#![cfg_attr(not(feature = "std"), no_std)]
+
+// Callers use coset's types (CoseSign1, ClaimsSet, Value) directly.
+pub use coset;
+
+/// Session keys between the TVM and the verifier. The TVM makes a fresh key
+/// pair; the verifier derives a shared secret from its public half (X25519
+/// agreement or ML-KEM encapsulation) and seals the secret with AES-256-GCM.
+#[cfg(feature = "keys")]
+pub mod keys {
+    extern crate alloc;
+    use aes_gcm::{
+        Aes256Gcm, KeyInit,
+        aead::{Aead, Payload},
+    };
+    use alloc::vec::Vec;
+    use ml_kem::{
+        Decapsulate, DecapsulationKey, Encapsulate, EncapsulationKey, Kem, KeyExport, MlKem768,
+        TryKeyInit,
+    };
+    use x25519_dalek::{EphemeralSecret, PublicKey};
+    use zeroize::Zeroize;
+
+    use crate::protocol::{KeyAlgorithm, challenge};
+
+    /// The TVM's private half. `open` consumes it: it is dropped (and
+    /// zeroized) after one use.
+    pub enum TvmKey {
+        X25519(EphemeralSecret),
+        MlKem768(DecapsulationKey<MlKem768>),
+    }
+
+    impl TvmKey {
+        /// A fresh key pair: the private half and the public bytes to attest.
+        pub fn generate(algorithm: KeyAlgorithm) -> (Self, Vec<u8>) {
+            match algorithm {
+                KeyAlgorithm::X25519 => {
+                    let secret = EphemeralSecret::random();
+                    let public = PublicKey::from(&secret).to_bytes().to_vec();
+                    (Self::X25519(secret), public)
+                }
+                KeyAlgorithm::MlKem768 => {
+                    let (secret, public) = MlKem768::generate_keypair();
+                    (Self::MlKem768(secret), public.to_bytes().to_vec())
+                }
+            }
+        }
+
+        /// Opens a `Message::Result`. `public_key` is this key's public half,
+        /// as sent with the evidence.
+        pub fn open(
+            self,
+            public_key: &[u8],
+            nonce: &[u8; 32],
+            key_share: &[u8],
+            sealed: &[u8],
+        ) -> Result<Vec<u8>, &'static str> {
+            let cipher = match self {
+                Self::X25519(secret) => {
+                    let share: [u8; 32] = key_share.try_into().map_err(|_| "bad key share")?;
+                    cipher(secret.diffie_hellman(&PublicKey::from(share)).as_bytes(), nonce)
+                }
+                Self::MlKem768(secret) => {
+                    cipher(&secret.decapsulate_slice(key_share).map_err(|_| "bad key share")?, nonce)
+                }
+            };
+            let aad = challenge(nonce, public_key);
+            cipher
+                .decrypt((&GCM_NONCE).into(), Payload { msg: sealed, aad: &aad })
+                .map_err(|_| "the secret failed authentication")
+        }
+    }
+
+    /// Verifier side: seals `secret` to the TVM's attested `public_key`.
+    /// Returns the key share (our X25519 public key, or the ML-KEM ciphertext)
+    /// and the sealed secret, for `Message::Result`.
+    pub fn seal(
+        algorithm: KeyAlgorithm,
+        public_key: &[u8],
+        nonce: &[u8; 32],
+        secret: &[u8],
+    ) -> Result<(Vec<u8>, Vec<u8>), &'static str> {
+        let (key_share, cipher) = match algorithm {
+            KeyAlgorithm::X25519 => {
+                let tvm: [u8; 32] = public_key.try_into().map_err(|_| "bad public key")?;
+                let ours = EphemeralSecret::random();
+                let share = PublicKey::from(&ours).to_bytes().to_vec();
+                (share, cipher(ours.diffie_hellman(&PublicKey::from(tvm)).as_bytes(), nonce))
+            }
+            KeyAlgorithm::MlKem768 => {
+                let tvm = EncapsulationKey::<MlKem768>::new_from_slice(public_key)
+                    .map_err(|_| "bad public key")?;
+                let (ciphertext, shared) = tvm.encapsulate();
+                (ciphertext.to_vec(), cipher(&shared, nonce))
+            }
+        };
+        // The AAD ties the sealed secret to this session and this key.
+        let aad = challenge(nonce, public_key);
+        let sealed = cipher
+            .encrypt((&GCM_NONCE).into(), Payload { msg: secret, aad: &aad })
+            .map_err(|_| "secret too long")?;
+        Ok((key_share, sealed))
+    }
+
+    /// Each session derives a fresh key and seals one message with it, so a
+    /// fixed GCM nonce is never reused under the same key.
+    const GCM_NONCE: [u8; 12] = [0; 12];
+
+    /// AES-256-GCM keyed by HKDF-SHA512(shared secret, salt = attestation nonce).
+    fn cipher(shared: &[u8], nonce: &[u8; 32]) -> Aes256Gcm {
+        let mut key = [0u8; 32];
+        hkdf::Hkdf::<sha2::Sha512>::new(Some(nonce), shared)
+            .expand(b"shadowfax secret", &mut key)
+            .expect("32 bytes is a valid HKDF-SHA512 output length");
+        let cipher = Aes256Gcm::new((&key).into());
+        key.zeroize();
+        cipher
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn verifier_seals_and_tvm_opens() {
+            let nonce = [3; 32];
+            for algorithm in [KeyAlgorithm::X25519, KeyAlgorithm::MlKem768] {
+                let sealed_for = |secret: &[u8]| {
+                    let (tvm, public_key) = TvmKey::generate(algorithm);
+                    let (share, sealed) = seal(algorithm, &public_key, &nonce, secret).unwrap();
+                    (tvm, public_key, share, sealed)
+                };
+
+                let (tvm, public_key, share, sealed) = sealed_for(b"disk key");
+                assert!(!sealed.windows(8).any(|w| w == b"disk key"));
+                assert_eq!(tvm.open(&public_key, &nonce, &share, &sealed).unwrap(), b"disk key");
+
+                // Another TVM key cannot open it.
+                let (_, public_key, share, sealed) = sealed_for(b"disk key");
+                let (other, _) = TvmKey::generate(algorithm);
+                assert!(other.open(&public_key, &nonce, &share, &sealed).is_err());
+
+                // Neither can the right key in another session (nonce).
+                let (tvm, public_key, share, sealed) = sealed_for(b"disk key");
+                assert!(tvm.open(&public_key, &[4; 32], &share, &sealed).is_err());
+
+                // A flipped bit fails authentication.
+                let (tvm, public_key, share, mut sealed) = sealed_for(b"disk key");
+                sealed[0] ^= 1;
+                assert!(tvm.open(&public_key, &nonce, &share, &sealed).is_err());
+            }
+        }
+    }
+}
+
+/// Messages between the TVM and the verifier. Each frame is a postcard-encoded
+/// `Message` in COBS: it ends with the only 0x00 byte, so a reader can resync.
+#[cfg(feature = "protocol")]
+pub mod protocol {
+    extern crate alloc;
+    use alloc::vec::Vec;
+
+    /// The TVM's key algorithm. The label travels unsigned next to the key,
+    /// but the key hash is signed and each algorithm has its own key size, so
+    /// a relabelled key fails to parse.
+    #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum KeyAlgorithm {
+        X25519,
+        MlKem768,
+    }
+
+    impl core::fmt::Display for KeyAlgorithm {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str(match self {
+                Self::X25519 => "x25519",
+                Self::MlKem768 => "mlkem",
+            })
+        }
+    }
+
+    impl core::str::FromStr for KeyAlgorithm {
+        type Err = &'static str;
+        fn from_str(name: &str) -> Result<Self, Self::Err> {
+            match name {
+                "x25519" => Ok(Self::X25519),
+                "mlkem" => Ok(Self::MlKem768),
+                _ => Err("expected x25519 or mlkem"),
+            }
+        }
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize, Debug)]
+    pub enum Message {
+        Hello,
+        Nonce([u8; 32]),
+        /// Raw CBOR from the TSM, untouched, and the TVM's public key: the
+        /// evidence carries only its hash (see `challenge`).
+        Evidence { evidence: Vec<u8>, public_key: Vec<u8>, key_algorithm: KeyAlgorithm },
+        /// The secret, AES-256-GCM sealed, and what the TVM needs to derive
+        /// the key: the verifier's X25519 public key or the ML-KEM ciphertext.
+        Result { key_share: Vec<u8>, secret: Vec<u8> },
+        Error(u8),
+        /// TVM -> verifier, after Result or Error: the reply has arrived and
+        /// the verifier may close. Closing earlier loses it: QEMU drops the
+        /// bytes the guest has not yet read from the UART when the socket
+        /// hangs up.
+        Finish,
+    }
+
+    /// The 64-byte GET_EVIDENCE challenge: nonce || SHA-256(public key).
+    /// configfs-tsm caps the inblob at 64 bytes, so the key is bound by hash
+    /// and can have any size (X25519: 32 bytes, ML-KEM-768: 1184 bytes).
+    pub fn challenge(nonce: &[u8; 32], public_key: &[u8]) -> [u8; 64] {
+        use sha2::Digest;
+        let mut challenge = [0; 64];
+        challenge[..32].copy_from_slice(nonce);
+        challenge[32..].copy_from_slice(&sha2::Sha256::digest(public_key));
+        challenge
+    }
+
+    /// One frame, ready to write: COBS-encoded, terminated by 0x00.
+    pub fn encode(message: &Message) -> Result<Vec<u8>, postcard::Error> {
+        postcard::to_allocvec_cobs(message)
+    }
+
+    /// Decodes one frame read up to and including its 0x00 (decoded in place).
+    pub fn decode(frame: &mut [u8]) -> Result<Message, postcard::Error> {
+        postcard::from_bytes_cobs(frame)
+    }
+
+    /// Writes one frame to a socket or tty.
+    #[cfg(feature = "std")]
+    pub fn send(w: &mut impl std::io::Write, message: &Message) -> std::io::Result<()> {
+        let frame = encode(message).map_err(std::io::Error::other)?;
+        w.write_all(&frame)
+    }
+
+    /// Reads one frame (blocking) from a socket or tty.
+    #[cfg(feature = "std")]
+    pub fn receive(r: &mut impl std::io::BufRead) -> std::io::Result<Message> {
+        let mut frame = Vec::new();
+        r.read_until(0, &mut frame)?;
+        if frame.is_empty() {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        decode(&mut frame).map_err(std::io::Error::other)
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn frame_round_trips_and_has_a_single_terminator() {
+            let message = Message::Evidence {
+                evidence: alloc::vec![0, 1, 0, 2],
+                public_key: alloc::vec![0; 3],
+                key_algorithm: KeyAlgorithm::MlKem768,
+            };
+            let mut frame = encode(&message).unwrap();
+            assert_eq!(frame.iter().filter(|&&b| b == 0).count(), 1);
+            assert_eq!(frame.last(), Some(&0));
+            let Message::Evidence { evidence, public_key, key_algorithm } = decode(&mut frame).unwrap()
+            else {
+                panic!("wrong message");
+            };
+            assert_eq!(evidence, [0, 1, 0, 2]);
+            assert_eq!(public_key, [0; 3]);
+            assert_eq!(key_algorithm, KeyAlgorithm::MlKem768);
+        }
+
+        #[cfg(feature = "std")]
+        #[test]
+        fn send_then_receive_two_frames() {
+            let mut wire = Vec::new();
+            send(&mut wire, &Message::Hello).unwrap();
+            send(&mut wire, &Message::Nonce([7; 32])).unwrap();
+
+            let mut reader = std::io::Cursor::new(wire);
+            assert!(matches!(receive(&mut reader).unwrap(), Message::Hello));
+            assert!(matches!(receive(&mut reader).unwrap(), Message::Nonce([7, ..])));
+            let eof = receive(&mut reader).unwrap_err();
+            assert_eq!(eof.kind(), std::io::ErrorKind::UnexpectedEof);
+        }
+    }
+}
 
 pub mod sbi {
     // Standrd SBI constants
@@ -101,7 +387,7 @@ pub mod attestation {
         cwt::{self, ClaimsSet, ClaimsSetBuilder},
         iana::{self, Algorithm},
     };
-    use ed25519_compact::{KeyPair, PublicKey, Seed, Signature};
+    use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
     use sha2::Sha512;
 
     const CDI_LENGTH: usize = 32;
@@ -114,15 +400,16 @@ pub mod attestation {
         0xCD, 0x2B, 0x0B, 0x3B,
     ];
 
-    const PROFILE_LABEL: i64 = 265;
-    const PLATFORM_PUBLIC_KEY_LABEL: i64 = -70_000;
-    const MANUFACTURER_ID_LABEL: i64 = -70_001;
-    const PLATFORM_STATE_LABEL: i64 = -70_002;
-    const PLATFORM_SW_COMPONENTS_LABEL: i64 = -70_003;
-    const TSM_PUBLIC_KEY_LABEL: i64 = -70_004;
-    const TVM_PUBLIC_KEY_LABEL: i64 = -70_005;
-    const TVM_INITIAL_MEASUREMENT_LABEL: i64 = -70_006;
-    const EAT_SUBMODULE_LABEL: i64 = 266;
+    // Claim labels in the token payloads (see `claims` / `private_claim`).
+    pub const PROFILE_LABEL: i64 = 265;
+    pub const PLATFORM_PUBLIC_KEY_LABEL: i64 = -70_000;
+    pub const MANUFACTURER_ID_LABEL: i64 = -70_001;
+    pub const PLATFORM_STATE_LABEL: i64 = -70_002;
+    pub const PLATFORM_SW_COMPONENTS_LABEL: i64 = -70_003;
+    pub const TSM_PUBLIC_KEY_LABEL: i64 = -70_004;
+    pub const TVM_PUBLIC_KEY_LABEL: i64 = -70_005;
+    pub const TVM_INITIAL_MEASUREMENT_LABEL: i64 = -70_006;
+    pub const EAT_SUBMODULE_LABEL: i64 = 266;
 
     #[derive(Debug)]
     pub enum AttestationError {
@@ -132,6 +419,7 @@ pub mod attestation {
         SignatureVerificationFailed,
         MalformedContext,
     }
+
     /// A Compound Device Identifier (CDI) wrapper.
     #[derive(Clone)]
     pub struct Cdi(Vec<u8>);
@@ -158,14 +446,13 @@ pub mod attestation {
             Cdi(okm.to_vec())
         }
         /// Derive an Ed25519 keypair from this CDI.
-        fn derive_keys(&self) -> KeyPair {
+        fn derive_keys(&self) -> SigningKey {
             let mut seed = [0u8; CDI_LENGTH];
             // HKDF(salt=ASYM_SALT, input_key_material=this CDI)
             hkdf::Hkdf::<Sha512>::new(Some(&ASYM_SALT), &self.0)
                 .expand(b"Key Pair", &mut seed)
                 .expect("HKDF for key seed");
-            let seed = Seed::from_slice(&seed).unwrap();
-            KeyPair::from_seed(seed)
+            SigningKey::from_bytes(&seed)
         }
     }
 
@@ -198,7 +485,7 @@ pub mod attestation {
             // Derive TSM CDI from Platform CDI and TSM measurement
             let next_cdi = self.cdi.derive_next(measurement);
             let tsm_public_key = {
-                let pkey = next_cdi.derive_keys().pk;
+                let pkey = next_cdi.derive_keys().verifying_key().to_bytes();
                 CoseKeyBuilder::new_okp_key()
                     .algorithm(Algorithm::EdDSA)
                     .param(-2, coset::cbor::Value::Bytes(pkey.to_vec()))
@@ -224,7 +511,7 @@ pub mod attestation {
             };
 
             // Sign the TSM token payload with Platform's derived key
-            let signing_key = self.cdi.derive_keys().sk;
+            let signing_key = self.cdi.derive_keys();
 
             let protected = HeaderBuilder::new()
                 .algorithm(iana::Algorithm::EdDSA)
@@ -240,7 +527,7 @@ pub mod attestation {
                         .to_vec()
                         .unwrap(),
                 )
-                .create_signature(b"", |data| signing_key.sign(data, None).to_vec())
+                .create_signature(b"", |data| signing_key.sign(data).to_bytes().to_vec())
                 .build();
 
             TsmAttestationContext {
@@ -427,28 +714,33 @@ pub mod attestation {
         }
 
         /// Returns the platform, TSM, and TVM tokens packaged into an `Evidence`.
-        pub fn get_evidence(&self, tvm_measurement: &[u8], challenge: &[u8]) -> Evidence {
-            // The TVM token carries the key that identifies this TVM together with
-            // the caller's freshness challenge and the finalized measurement.
-            let tvm_key = self.cdi.derive_keys();
-            let tvm_public_key = CoseKeyBuilder::new_okp_key()
-                .algorithm(Algorithm::EdDSA)
-                .param(-2, Value::Bytes(tvm_key.pk.to_vec()))
-                .build()
-                .to_vec()
-                .unwrap();
-            let tvm_claims = ClaimsSetBuilder::new()
-                .claim(iana::CwtClaimName::Nonce, Value::Bytes(challenge.to_vec()))
-                .private_claim(TVM_PUBLIC_KEY_LABEL, Value::Bytes(tvm_public_key))
+        pub fn get_evidence(
+            &self,
+            tvm_measurement: &[u8],
+            challenge: &[u8],
+            tvm_pubkey: &[u8],
+        ) -> Evidence {
+            // The TVM token carries the freshness challenge and the measurement
+            // given to COVG GET_EVIDENCE, plus the guest's public key if it
+            // passed one. The TSM does not know the key algorithm: the key is
+            // opaque bytes. Linux passes none and binds its key by hash inside
+            // the 64-byte challenge instead (configfs-tsm caps the input).
+            let mut tvm_claims = ClaimsSetBuilder::new()
+                .claim(iana::CwtClaimName::Nonce, Value::Bytes(challenge.to_vec()));
+            if !tvm_pubkey.is_empty() {
+                tvm_claims = tvm_claims
+                    .private_claim(TVM_PUBLIC_KEY_LABEL, Value::Bytes(tvm_pubkey.to_vec()));
+            }
+            let tvm_claims = tvm_claims
                 .private_claim(
                     TVM_INITIAL_MEASUREMENT_LABEL,
                     Value::Bytes(tvm_measurement.to_vec()),
                 )
                 .build();
+
             let tvm_payload = tvm_claims.to_cbor_value().unwrap().to_vec().unwrap();
 
-            // The TSM attests the TVM. The TVM-derived key remains an
-            // identity claim, but must not self-sign its evidence.
+            // The TSM attests the TVM: it signs the token with its own key.
             let tsm_key = self.tsm_cdi.derive_keys();
             let protected = HeaderBuilder::new()
                 .algorithm(iana::Algorithm::EdDSA)
@@ -457,7 +749,7 @@ pub mod attestation {
             let tvm_token = CoseSign1Builder::new()
                 .protected(protected)
                 .payload(tvm_payload)
-                .create_signature(&[], |m| tsm_key.sk.sign(m, None).to_vec())
+                .create_signature(&[], |m| tsm_key.sign(m).to_bytes().to_vec())
                 .build();
 
             // Compose riscv-cove-token (submodule map) with platform/tsm/tvm tokens
@@ -484,7 +776,7 @@ pub mod attestation {
             let mut bytes = Vec::new();
             // Serialize the CBOR Value to bytes
             coset::cbor::ser::into_writer(&value, &mut bytes)
-                .map_err(|e| coset::CoseError::EncodeFailed)?;
+                .map_err(|_| coset::CoseError::EncodeFailed)?;
             Ok(bytes)
         }
 
@@ -502,18 +794,94 @@ pub mod attestation {
                 ]),
             )]))
         }
+
+        /// Parses the CBOR produced by [`Evidence::to_bytes`] (the COVG
+        /// `GET_EVIDENCE` output): `{ 266: { "platform": .., "tsm": .., "tvm": .. } }`.
+        pub fn from_cbor(buf: &[u8]) -> Result<Evidence, coset::CoseError> {
+            use coset::CoseError::{ExtraneousData, UnexpectedItem};
+
+            let mut rest = buf;
+            let value: Value = coset::cbor::de::from_reader(&mut rest)?;
+            if !rest.is_empty() {
+                return Err(ExtraneousData);
+            }
+
+            // The envelope: a single-entry map keyed by the EAT submodule label.
+            let Value::Map(envelope) = value else {
+                return Err(UnexpectedItem("non-map", "evidence map"));
+            };
+            let [(label, submodules)] = <[_; 1]>::try_from(envelope)
+                .map_err(|_| UnexpectedItem("map", "single-entry evidence map"))?;
+            if label != Value::Integer(EAT_SUBMODULE_LABEL.into()) {
+                return Err(UnexpectedItem("label", "EAT submodule label (266)"));
+            }
+            let Value::Map(submodules) = submodules else {
+                return Err(UnexpectedItem("non-map", "submodule map"));
+            };
+
+            // One COSE_Sign1 token per layer, looked up by name.
+            let (mut platform, mut tsm, mut tvm) = (None, None, None);
+            for (name, token) in submodules {
+                let slot = match name.as_text() {
+                    Some("platform") => &mut platform,
+                    Some("tsm") => &mut tsm,
+                    Some("tvm") => &mut tvm,
+                    _ => return Err(UnexpectedItem("submodule", "platform, tsm or tvm")),
+                };
+                *slot = Some(CoseSign1::from_cbor_value(token)?);
+            }
+
+            Ok(Evidence {
+                platform: platform.ok_or(UnexpectedItem("nothing", "platform token"))?,
+                tsm: tsm.ok_or(UnexpectedItem("nothing", "tsm token"))?,
+                tvm: tvm.ok_or(UnexpectedItem("nothing", "tvm token"))?,
+            })
+        }
+    }
+
+    /// Decodes a token's payload into its claims. Verify the token's signature
+    /// first: only then are the claims trustworthy.
+    pub fn claims(token: &CoseSign1) -> Result<ClaimsSet, coset::CoseError> {
+        let payload = token
+            .payload
+            .as_deref()
+            .ok_or(coset::CoseError::UnexpectedItem("null", "token payload"))?;
+        ClaimsSet::from_slice(payload)
+    }
+
+    /// The value of a private (negative-label) claim, e.g. `TVM_INITIAL_MEASUREMENT_LABEL`.
+    pub fn private_claim(claims: &ClaimsSet, label: i64) -> Option<&Value> {
+        claims
+            .rest
+            .iter()
+            .find(|(name, _)| *name == cwt::ClaimName::PrivateUse(label))
+            .map(|(_, value)| value)
+    }
+
+    /// The `nonce` claim (CWT label 10) of the tvm token: the challenge the
+    /// guest passed to GET_EVIDENCE.
+    pub fn nonce(claims: &ClaimsSet) -> Option<&Vec<u8>> {
+        let label = cwt::ClaimName::Assigned(iana::CwtClaimName::Nonce);
+        claims
+            .rest
+            .iter()
+            .find(|(name, _)| *name == label)
+            .and_then(|(_, value)| value.as_bytes())
     }
 
     /// Verify a COSE_Sign1 token using an external Ed25519 public key bytes.
     ///
     /// Uses `CoseSign1::verify_signature` to obtain (sig, data) and performs Ed25519 verification.
-    fn verify_cose_signature(
+    pub fn verify_cose_signature(
         token: &CoseSign1,
         parent_pubkey: &[u8],
     ) -> Result<(), AttestationError> {
         // Convert public key
-        let pk =
-            PublicKey::from_slice(parent_pubkey).map_err(|_| AttestationError::InvalidPublicKey)?;
+        let pk = parent_pubkey
+            .try_into()
+            .ok()
+            .and_then(|bytes| VerifyingKey::from_bytes(bytes).ok())
+            .ok_or(AttestationError::InvalidPublicKey)?;
 
         // Use coset's verify_signature helper which supplies the payload to be verified.
         // The closure must return Result<(), E> where E is the underlying verification error type.
@@ -521,7 +889,7 @@ pub mod attestation {
             // Convert signature to ed25519 type
             let sig =
                 Signature::from_slice(sig).map_err(|_| AttestationError::InvalidSignatureFormat)?;
-            pk.verify(data, &sig)
+            pk.verify_strict(data, &sig)
                 .map_err(|_| AttestationError::SignatureVerificationFailed)
         })
     }
@@ -552,14 +920,29 @@ pub mod attestation {
                 token: CoseSign1::default(),
             }
             .compute_next(b"measured launch");
-            let evidence = context.get_evidence(b"measurement", &[0xa5; 64]);
+            let evidence = context.get_evidence(b"measurement", &[0xa5; 64], &[0x11; 32]);
 
-            let tsm_public_key = tsm_cdi.derive_keys().pk;
+            let tsm_public_key = tsm_cdi.derive_keys().verifying_key();
             assert!(verify_cose_signature(&evidence.tvm, tsm_public_key.as_ref()).is_ok());
             assert!(
-                verify_cose_signature(&evidence.tvm, context.cdi.derive_keys().pk.as_ref())
+                verify_cose_signature(&evidence.tvm, context.cdi.derive_keys().verifying_key().as_bytes())
                     .is_err()
             );
+
+            // The tvm token carries the guest key as opaque bytes.
+            let claims = claims(&evidence.tvm).unwrap();
+            assert_eq!(nonce(&claims), Some(&alloc::vec![0xa5; 64]));
+            assert_eq!(
+                private_claim(&claims, TVM_INITIAL_MEASUREMENT_LABEL).and_then(Value::as_bytes),
+                Some(&b"measurement".to_vec())
+            );
+            assert_eq!(
+                private_claim(&claims, TVM_PUBLIC_KEY_LABEL).and_then(Value::as_bytes),
+                Some(&alloc::vec![0x11; 32])
+            );
+            let keyless = context.get_evidence(b"measurement", &[0xa5; 64], &[]);
+            let keyless = super::claims(&keyless.tvm).unwrap();
+            assert_eq!(private_claim(&keyless, TVM_PUBLIC_KEY_LABEL), None);
 
             let encoded = evidence.to_bytes().unwrap();
             let decoded: Value = coset::cbor::from_reader(encoded.as_slice()).unwrap();
@@ -572,6 +955,28 @@ pub mod attestation {
                 panic!("submodules are not a map");
             };
             assert_eq!(submodules.len(), 3);
+        }
+
+        #[test]
+        fn evidence_round_trips_through_cbor() {
+            let context = TsmAttestationContext {
+                cdi: Cdi(alloc::vec![0x5a; CDI_LENGTH]),
+                platform_token: CoseSign1::default(),
+                token: CoseSign1::default(),
+            }
+            .compute_next(b"measured launch");
+            let encoded = context
+                .get_evidence(b"measurement", &[0xa5; 64], &[0x11; 32])
+                .to_bytes()
+                .unwrap();
+
+            let decoded = Evidence::from_cbor(&encoded).unwrap();
+            assert_eq!(decoded.to_bytes().unwrap(), encoded);
+
+            assert!(Evidence::from_cbor(&encoded[..encoded.len() - 1]).is_err());
+            let mut trailing = encoded.clone();
+            trailing.push(0);
+            assert!(Evidence::from_cbor(&trailing).is_err());
         }
     }
 
@@ -634,7 +1039,6 @@ pub mod attestation {
             let key_bytes = Value::Bytes(self.tsm_public_key.clone());
 
             builder = builder.private_claim(TSM_PUBLIC_KEY_LABEL, key_bytes);
-
             builder = builder.private_claim(PLATFORM_SW_COMPONENTS_LABEL, sw_components_array);
 
             builder.build()

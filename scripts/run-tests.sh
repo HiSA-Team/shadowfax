@@ -76,6 +76,8 @@ for makefile in "$ROOT"/test/*/Makefile "$ROOT"/test/security/*/Makefile; do
         record "$name" FAIL "$elapsed"
     elif grep -q 'panicked at' "$log"; then
         record "$name" PANIC "$elapsed"
+    elif tr -d '\r' <"$log" | grep -qE '^\[[A-Z]+\] FAIL'; then
+        record "$name" FAIL "$elapsed"
     elif tr -d '\r' <"$log" | grep -qE '^\[HOST\] (PASS|Program completed)'; then
         record "$name" pass "$elapsed"
     else

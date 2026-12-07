@@ -1,0 +1,12 @@
+#!/bin/sh
+# Mark userspace, check the TSM answers GET_EVIDENCE, power off.
+attestation-client mark guest_userspace
+if attestation-client request-evidence -o /tmp/evidence.cbor &&
+    attestation-client dump-evidence -i /tmp/evidence.cbor | grep -q 'Layer: tvm'; then
+    # The guest passes the test: the host cannot tell a power-off from a fault.
+    echo "[HOST] PASS: Linux TVM under Shadowfax got evidence from the TSM"
+else
+    echo "[GUEST] FAIL: no evidence"
+fi
+attestation-client mark guest_poweroff
+poweroff -f

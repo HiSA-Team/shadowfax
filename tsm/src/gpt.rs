@@ -15,14 +15,18 @@ pub struct MemoryRegion {
     pub num_pages: usize,
 }
 
-/// Return the 3 VPN indices [vpn2, vpn1, vpn0] for SV39.
+/// Sv39x4 (G-stage): the root table has 2048 entries (16 KiB) and GPAs have
+/// 41 bits. Every other table must lie outside the root: a table inside it
+/// would act as extra root entries, mapping the guest's own tables one level
+/// too high (test/security/high-gpa-alias).
+pub const ROOT_SIZE: usize = 4 * PAGE_SIZE;
+pub const GPA_LIMIT: usize = 1 << 41;
+const BLOCK_SHIFT: usize = 21; // one L0 table maps 2 MiB
+
+/// [VPN[2], VPN[1], VPN[0]] of a Sv39x4 GPA (VPN[2] has 11 bits).
 #[inline(always)]
-fn make_vpn_sv39(gpa: usize) -> [usize; 3] {
-    [
-        (gpa >> 30) & 0x1FF, // VPN[2]
-        (gpa >> 21) & 0x1FF, // VPN[1]
-        (gpa >> 12) & 0x1FF, // VPN[0]
-    ]
+fn vpn(gpa: usize) -> [usize; 3] {
+    [(gpa >> 30) & 0x7FF, (gpa >> 21) & 0x1FF, (gpa >> 12) & 0x1FF]
 }
 
 #[inline(always)]
@@ -32,152 +36,121 @@ fn pa_to_ppn(pa: usize) -> u64 {
 
 #[inline(always)]
 fn ppn_to_pa(ppn: u64) -> usize {
-    (ppn << 12) as usize
+    ((ppn & 0x003F_FFFF_FFFF_FFFF) << 12) as usize
 }
 
-/// Map a single 4 KiB page in SV39 page tables.
-/// Dynamically allocates page tables within the region supplied by the host.
-///
-/// Memory layout:
-///   root_pt + 0x0000: L2 table (root)
-///   root_pt + 0x1000: L1 table (shared for all VPN[2]=0)
-///   root_pt + 0x2000 + VPN[1] * 0x1000: L0 tables
-///
-/// Note: This assumes all mappings use VPN[2]=0 (addresses < 1GB)
-pub fn map_4k_leaf(root_pt: usize, page_table_size: usize, gpa: usize, pa: usize, perms: u64) {
-    assert_eq!(gpa % PAGE_SIZE, 0, "GPA must be page-aligned");
-    assert_eq!(pa % PAGE_SIZE, 0, "PA must be page-aligned");
+#[inline(always)]
+fn read_pte(addr: usize) -> u64 {
+    unsafe { core::ptr::read_volatile(addr as *const u64) }
+}
 
-    let [vpn2, vpn1, vpn0] = make_vpn_sv39(gpa);
+/// The next-level table a PTE points to; None if it is invalid or a leaf.
+#[inline(always)]
+fn next_table(pte: u64) -> Option<usize> {
+    (pte & PTE_V != 0 && pte & (PTE_R | PTE_W | PTE_X) == 0).then(|| ppn_to_pa(pte >> 10))
+}
 
-    // Level 2 -> Level 1
-    let pte2_addr = root_pt + vpn2 * PTE_SIZE;
-    let pte2 = unsafe { core::ptr::read_volatile(pte2_addr as *const u64) };
+/// A TVM's G-stage tables, in the zeroed area the host donated: the 16 KiB
+/// root first, then L1 and L0 tables in the order mappings need them. Only
+/// 4 KiB leaves are created, so the guest never gets a superpage.
+#[derive(Debug)]
+pub struct GuestPageTable {
+    root: usize,
+    size: usize,
+    used: usize,
+}
 
-    let l1_base = if pte2 & PTE_V == 0 {
-        // L1 table doesn't exist, create it
-        let l1_base = root_pt + 0x1000;
-        let pte = (pa_to_ppn(l1_base) << 10) | PTE_V;
-        unsafe {
-            core::ptr::write_volatile(pte2_addr as *mut u64, pte);
+impl GuestPageTable {
+    /// `root` must be 16 KiB aligned and the `size` bytes from it zeroed.
+    pub fn new(root: usize, size: usize) -> Self {
+        Self { root, size, used: ROOT_SIZE }
+    }
+
+    pub fn root(&self) -> usize {
+        self.root
+    }
+
+    /// Maps `num_pages` pages from `gpa` to `pa`, or nothing: the tables the
+    /// range needs are counted against the donated area before any write.
+    pub fn map_region(
+        &mut self,
+        gpa: usize,
+        pa: usize,
+        num_pages: usize,
+        perms: u64,
+    ) -> anyhow::Result<()> {
+        if gpa % PAGE_SIZE != 0 || pa % PAGE_SIZE != 0 || num_pages == 0 {
+            return Err(anyhow::anyhow!("mapping must be page aligned and non-empty"));
         }
-        l1_base
-    } else {
-        // L1 already exists, extract its address
-        ppn_to_pa(pte2 >> 10)
-    };
-
-    // Level 1 -> Level 0
-    let pte1_addr = l1_base + vpn1 * PTE_SIZE;
-    let pte1 = unsafe { core::ptr::read_volatile(pte1_addr as *const u64) };
-
-    let l0_base = if pte1 & PTE_V == 0 {
-        // L0 table doesn't exist, allocate it
-        // Allocate one L0 table for each populated VPN[1].
-        let l0_base = root_pt + 0x2000 + (vpn1 * PAGE_SIZE);
-
-        // Check that the host supplied enough space for another L0 table.
-        assert!(
-            l0_base + PAGE_SIZE <= root_pt + page_table_size,
-            "Insufficient space for L0 table at VPN[1]={}",
-            vpn1
-        );
-
-        let pte = (pa_to_ppn(l0_base) << 10) | PTE_V;
-        unsafe {
-            core::ptr::write_volatile(pte1_addr as *mut u64, pte);
+        let end = num_pages
+            .checked_mul(PAGE_SIZE)
+            .and_then(|bytes| gpa.checked_add(bytes))
+            .filter(|&end| end <= GPA_LIMIT)
+            .ok_or_else(|| anyhow::anyhow!("GPA range beyond the Sv39x4 limit"))?;
+        pa.checked_add(num_pages * PAGE_SIZE)
+            .ok_or_else(|| anyhow::anyhow!("PA range overflow"))?;
+        if self.tables_needed(gpa, end) * PAGE_SIZE > self.size - self.used {
+            return Err(anyhow::anyhow!("not enough page-table pages for the mapping"));
         }
-        l0_base
-    } else {
-        // L0 already exists
-        ppn_to_pa(pte1 >> 10)
-    };
+        for page in 0..num_pages {
+            self.map_4k(gpa + page * PAGE_SIZE, pa + page * PAGE_SIZE, perms);
+        }
+        Ok(())
+    }
 
-    // Level 0 (leaf)
-    let pte0_addr = l0_base + vpn0 * PTE_SIZE;
-    let leaf = (pa_to_ppn(pa) << 10) | perms | PTE_V | PTE_U;
-    unsafe {
-        core::ptr::write_volatile(pte0_addr as *mut u64, leaf);
+    /// New L1 and L0 tables a mapping of [gpa, end) would allocate.
+    fn tables_needed(&self, gpa: usize, end: usize) -> usize {
+        let mut needed = 0;
+        let mut new_l1 = None;
+        for block in (gpa >> BLOCK_SHIFT)..=((end - 1) >> BLOCK_SHIFT) {
+            let [vpn2, vpn1, _] = vpn(block << BLOCK_SHIFT);
+            match next_table(read_pte(self.root + vpn2 * PTE_SIZE)) {
+                Some(l1) => needed += (next_table(read_pte(l1 + vpn1 * PTE_SIZE)).is_none()) as usize,
+                None => {
+                    // A new L1 table, counted once, and a new L0 per block under it.
+                    needed += (new_l1 != Some(vpn2)) as usize + 1;
+                    new_l1 = Some(vpn2);
+                }
+            }
+        }
+        needed
+    }
+
+    /// The table `pte_addr` points to, allocating it if absent. map_region
+    /// has checked there is room.
+    fn table(&mut self, pte_addr: usize) -> usize {
+        if let Some(table) = next_table(read_pte(pte_addr)) {
+            return table;
+        }
+        let table = self.root + self.used;
+        self.used += PAGE_SIZE;
+        unsafe { core::ptr::write_volatile(pte_addr as *mut u64, (pa_to_ppn(table) << 10) | PTE_V) };
+        table
+    }
+
+    fn map_4k(&mut self, gpa: usize, pa: usize, perms: u64) {
+        let [vpn2, vpn1, vpn0] = vpn(gpa);
+        let l1 = self.table(self.root + vpn2 * PTE_SIZE);
+        let l0 = self.table(l1 + vpn1 * PTE_SIZE);
+        let leaf = (pa_to_ppn(pa) << 10) | perms | PTE_V | PTE_U;
+        unsafe { core::ptr::write_volatile((l0 + vpn0 * PTE_SIZE) as *mut u64, leaf) };
     }
 }
 
-/// Translates a Guest Physical Address (GPA) to a Host Physical Address (PA)
-/// by walking the SV39 page table structure starting at `root_pt`.
-/// Returns `None` if the address is not mapped.
+/// Translates a GPA to a host physical address by walking the tables at
+/// `root_pt`. Only the 4 KiB leaves GuestPageTable creates are accepted.
 pub fn translate_gpa_to_pa(root_pt: usize, gpa: usize) -> Option<usize> {
-    let [vpn2, vpn1, vpn0] = make_vpn_sv39(gpa);
-
-    // --- Level 2 (Root) ---
-    // Calculate address of the PTE in the L2 table
-    let pte2_addr = root_pt + (vpn2 * 8);
-    let pte2 = unsafe { core::ptr::read_volatile(pte2_addr as *const u64) };
-
-    // 1. Check Valid bit
-    if (pte2 & PTE_V) == 0 {
-        return None; // Page fault (not mapped)
-    }
-
-    // 2. Check for Leaf (Huge Page 1GB)
-    // If R, W, or X is set, this is a leaf node, not a pointer to the next level.
-    if (pte2 & (PTE_R | PTE_W | PTE_X)) != 0 {
-        // PPN holds the 1GB aligned base address
-        let ppn = (pte2 >> 10) & 0x003F_FFFF_FFFF_FFFF;
-        // PA = (PPN << 12) | Offset within 1GB (30 bits)
-        return Some(ppn_to_pa(ppn) | (gpa & 0x3FFF_FFFF));
-    }
-
-    // --- Level 1 ---
-    // pte2 was a pointer to the L1 table
-    let l1_base = ppn_to_pa(pte2 >> 10);
-    let pte1_addr = l1_base + (vpn1 * 8);
-    let pte1 = unsafe { core::ptr::read_volatile(pte1_addr as *const u64) };
-
-    if (pte1 & PTE_V) == 0 {
+    if gpa >= GPA_LIMIT {
         return None;
     }
-
-    // Check for Leaf (Huge Page 2MB)
-    if (pte1 & (PTE_R | PTE_W | PTE_X)) != 0 {
-        let ppn = (pte1 >> 10) & 0x003F_FFFF_FFFF_FFFF;
-        // PA = (PPN << 12) | Offset within 2MB (21 bits)
-        return Some(ppn_to_pa(ppn) | (gpa & 0x1F_FFFF));
-    }
-
-    // --- Level 0 (4KB Page) ---
-    // pte1 was a pointer to the L0 table
-    let l0_base = ppn_to_pa(pte1 >> 10);
-    let pte0_addr = l0_base + (vpn0 * 8);
-    let pte0 = unsafe { core::ptr::read_volatile(pte0_addr as *const u64) };
-
-    if (pte0 & PTE_V) == 0 {
+    let [vpn2, vpn1, vpn0] = vpn(gpa);
+    let l1 = next_table(read_pte(root_pt + vpn2 * PTE_SIZE))?;
+    let l0 = next_table(read_pte(l1 + vpn1 * PTE_SIZE))?;
+    let leaf = read_pte(l0 + vpn0 * PTE_SIZE);
+    if leaf & PTE_V == 0 || leaf & (PTE_R | PTE_W | PTE_X) == 0 {
         return None;
     }
-
-    // This must be a leaf (standard 4KB page)
-    if (pte0 & (PTE_R | PTE_W | PTE_X)) == 0 {
-        return None; // Invalid format: L0 PTE must be a leaf
-    }
-
-    let ppn = (pte0 >> 10) & 0x003F_FFFF_FFFF_FFFF;
-    // PA = (PPN << 12) | Offset within 4KB (12 bits)
-    Some(ppn_to_pa(ppn) | (gpa & 0xFFF))
-}
-
-/// Map a contiguous region of memory (multiple 4KB pages).
-pub fn map_region(
-    root_pt: usize,
-    page_table_size: usize,
-    gpa_base: usize,
-    pa_base: usize,
-    num_pages: usize,
-    perms: u64,
-) {
-    for i in 0..num_pages {
-        // TODO align GPA to PAGE
-        let gpa = gpa_base + i * PAGE_SIZE;
-        let pa = pa_base + i * PAGE_SIZE;
-        map_4k_leaf(root_pt, page_table_size, gpa, pa, perms);
-    }
+    Some(ppn_to_pa(leaf >> 10) | (gpa & (PAGE_SIZE - 1)))
 }
 
 /// Reads `len` bytes from Guest Physical Address `gpa` into `buf`.

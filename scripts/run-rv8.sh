@@ -19,15 +19,11 @@ BENCHMARKS=(aes bigint dhrystone miniz norx primes qsort sha512)
 
 [[ $RUNS =~ ^[1-9][0-9]*$ ]] || { echo "usage: $0 [runs] [output-directory]" >&2; exit 2; }
 
-for tool in "${RV_PREFIX}gcc" "${RV_PREFIX}g++" cargo cpio dtc fdtput gzip qemu-system-riscv64 taskset; do
-    command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 1; }
-done
-
 # benchmark artifacts: rv8 suite, initramfs, kernel image, kernel elf
-RV8="$ROOT/guests/linux/rv8-bench"
+RV8="$ROOT/guest/linux/rv8-bench"
 BASE_INITRD=${BASE_INITRD:-"$ROOT/target/linux-tvm-initramfs.cpio.gz"}
-KERNEL_IMAGE=${KERNEL_IMAGE:-"$ROOT/target/linux/guest/arch/riscv/boot/Image"}
-KERNEL_ELF=${KERNEL_ELF:-"$ROOT/target/linux/guest/vmlinux"}
+KERNEL_IMAGE=${KERNEL_IMAGE:-"$ROOT/target/guest/linux/arch/riscv/boot/Image"}
+KERNEL_ELF=${KERNEL_ELF:-"$ROOT/target/guest/linux/vmlinux"}
 [[ -f "$RV8/src/aes.c" ]] || { echo "initialize submodules first" >&2; exit 1; }
 for file in "$BASE_INITRD" "$KERNEL_IMAGE" "$KERNEL_ELF"; do
     [[ -f "$file" ]] || { echo "missing artifact: $file" >&2; exit 1; }
@@ -43,12 +39,12 @@ mkdir -p "$WORK/bin" "$WORK/rootfs" "$OUT"
 # Build the Linux applications once. Both environments use these exact files.
 for benchmark in aes dhrystone miniz norx primes qsort sha512; do
     echo CC $benchmark.c
-    "${RV_PREFIX}gcc" -static -O2 -g -fPIE -std=gnu17 -march=rv64imafdc -mabi=lp64 \
+    "${RV_PREFIX}gcc" -static -O2 -g -fPIE -std=gnu17 -march=rv64gc -mabi=lp64d \
         "$RV8/src/$benchmark.c" -o "$WORK/bin/$benchmark"
 done
 
 echo CXX bigint.cc
-"${RV_PREFIX}g++" -static -O2 -g -fPIE -march=rv64imafdc -mabi=lp64 \
+"${RV_PREFIX}g++" -static -O2 -g -fPIE -march=rv64gc -mabi=lp64d \
     "$RV8/src/bigint.cc" -o "$WORK/bin/bigint"
 
 # prepare benchmark executor and put it in rootfs
@@ -56,6 +52,8 @@ echo CXX bigint.cc
     cd "$WORK/rootfs"
     gzip -dc "$BASE_INITRD" | cpio -idmu --quiet
 )
+# Shared TVM init (BusyBox init, rcS, motd) on top of the user's base rootfs.
+cp -a "$ROOT/guest/linux/rootfs/." "$WORK/rootfs/"
 mkdir -p "$WORK/rootfs/opt/rv8"
 cp "$WORK/bin/"* "$WORK/rootfs/opt/rv8/"
 
@@ -111,7 +109,7 @@ NATIVE_RESULTS=$(tr -d '\r' <"$NATIVE_LOG" | grep -c '^RV8_RESULT,' || true)
 echo "===== NATIVE LINUX COMPLETE: $NATIVE_RESULTS results =====" | tee -a "$NATIVE_LOG"
 
 TVM_DTB="$WORK/linux-tvm.dtb"
-dtc -I dts -O dtb -o "$TVM_DTB" "$ROOT/guests/linux/linux-tvm.dts"
+dtc -I dts -O dtb -o "$TVM_DTB" "$ROOT/guest/linux/linux-tvm.dts"
 INITRD_START=$((0x01000000))
 INITRD_END=$((INITRD_START + $(stat -c %s "$INITRD")))
 fdtput -t x "$TVM_DTB" /chosen linux,initrd-start 0 "0x$(printf '%x' "$INITRD_START")"
@@ -135,6 +133,7 @@ taskset -c 0 qemu-system-riscv64 \
     -M virt -m 1G -smp 1 -display none -monitor none \
     -chardev stdio,id=console,signal=on -serial chardev:console -no-reboot \
     -kernel "$ROOT/target/standalone/$TARGET/$PROFILE/tsm" \
+    -device pci-serial,chardev=net0 -chardev null,id=net0 \
     2>&1 | tee -a "$TVM_LOG" | sed -u -n 's/\r$//; /^RV8_RESULT,/p'
 
 TVM_RESULTS=$(tr -d '\r' <"$TVM_LOG" | grep -c '^RV8_RESULT,' || true)

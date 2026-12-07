@@ -13,7 +13,7 @@ LAUNCHER_DOMAIN     := UNTRUSTED_DOMAIN
 LAUNCHER_RAM_REGION := UMEM
 GUEST_RAM_REGION    := UMEM_HIGH
 
-include $(ROOT)/guests/bare-metal/launcher.mk
+include $(ROOT)/guest/bare-metal/launcher.mk
 
 ATTACKER_OBJECTS := $(BUILD_DIR)/attacker-startup.o \
 	$(BUILD_DIR)/attacker-main.o

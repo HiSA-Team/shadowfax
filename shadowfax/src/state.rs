@@ -83,11 +83,7 @@ use crate::{
 +-------------+------------------+------------------------------+
  * */
 const TICKET_BITS: usize = 10;
-const TICKET_MASK: usize = (1 << TICKET_BITS) - 1; // 0x3ff
-                                                   /*
-                                                    * Fixed limits sized for small platforms (a few supervisor domains). They can
-                                                    * later be derived from the device tree and allocated on the heap.
-                                                    */
+const TICKET_MASK: usize = (1 << TICKET_BITS) - 1;
 const MAX_TICKET: usize = 63; // tickets 1..=63 in flight; must fit in TICKET_BITS
 const TICKET_SLOTS: usize = MAX_TICKET + 1; // includes unused slot 0
 const _: () = assert!(MAX_TICKET <= TICKET_MASK);

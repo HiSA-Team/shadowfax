@@ -3,7 +3,7 @@ use common::{
     attestation::{DiceLayer, TsmAttestationContext},
     tsm_abi::{TsmBootInfo, TSM_BOOT_ABI_VERSION, TSM_BOOT_BUFFER_SIZE, TSM_BOOT_MAGIC},
 };
-use ed25519_compact::Signature;
+use ed25519_dalek::{pkcs8::DecodePublicKey, Signature, VerifyingKey};
 use elf::{
     abi::{ET_DYN, ET_EXEC, PF_W, PF_X, PT_LOAD, R_RISCV_RELATIVE},
     endian::AnyEndian,
@@ -132,9 +132,10 @@ pub fn create_confidential_domain(
 fn verify_tsm(image: &[u8], signature: &[u8]) -> anyhow::Result<()> {
     let public_key = str::from_utf8(tsm::DEFAULT_TSM_PUBKEY)?;
     let signature = Signature::from_slice(signature).map_err(TsmError::SignatureDecode)?;
-    let verifying_key = from_public_pem(public_key).map_err(TsmError::PublicKeyDecode)?;
+    let verifying_key =
+        VerifyingKey::from_public_key_pem(public_key).map_err(TsmError::PublicKeyDecode)?;
     verifying_key
-        .verify(image, &signature)
+        .verify_strict(image, &signature)
         .map_err(TsmError::SignatureVerification)?;
     Ok(())
 }
@@ -341,32 +342,4 @@ fn boot_tsm(
         result.a1
     );
     Ok(sscratch)
-}
-
-/// THIS FUNCTION SHOULD NOT EXISTS. IT IS A TEMPORARY FIX SINCE THE ED25519 LIBRARY DEPENDS ON
-/// STD TO PARSE THE PEM
-use base64ct::Encoding;
-
-const DER_HEADER_PK: [u8; 12] = [48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0];
-
-fn from_public_pem(pem: &str) -> Result<ed25519_compact::PublicKey, ed25519_compact::Error> {
-    let mut it = pem.split("-----BEGIN PUBLIC KEY-----");
-    let _ = it.next().ok_or(ed25519_compact::Error::ParseError)?;
-    let inner = it.next().ok_or(ed25519_compact::Error::ParseError)?;
-    let mut it = inner.split("-----END PUBLIC KEY-----");
-    let b64 = it.next().ok_or(ed25519_compact::Error::ParseError)?;
-    let _ = it.next().ok_or(ed25519_compact::Error::ParseError)?;
-
-    let mut der = [0u8; DER_HEADER_PK.len() + 32]; // 32-byte public key
-    let b64_clean = b64.trim();
-    base64ct::Base64::decode(b64_clean.as_bytes(), &mut der)
-        .map_err(|_| ed25519_compact::Error::ParseError)?;
-
-    if der.len() != DER_HEADER_PK.len() + 32 || der[0..DER_HEADER_PK.len()] != DER_HEADER_PK {
-        return Err(ed25519_compact::Error::ParseError);
-    }
-
-    let mut pk_bytes = [0u8; 32];
-    pk_bytes.copy_from_slice(&der[DER_HEADER_PK.len()..]);
-    Ok(ed25519_compact::PublicKey::from_slice(&pk_bytes)?)
 }

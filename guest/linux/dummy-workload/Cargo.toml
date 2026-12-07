@@ -1,0 +1,10 @@
+[package]
+name = "dummy-workload"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+aes-gcm = "0.11.1"
+clap = { version = "4.6.10", features = ["derive"] }
+flate2 = "1.1.11"
+sha2 = "0.10.9"

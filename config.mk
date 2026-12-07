@@ -12,8 +12,8 @@ OBJCOPY    = $(RV_PREFIX)objcopy
 GDB        = $(RV_PREFIX)gdb
 AR         = $(RV_PREFIX)ar
 
-ARCH ?= rv64imac
-ABI  ?= lp64
+ARCH ?= rv64gc
+ABI  ?= lp64d
 
 CFLAGS  = -march=$(ARCH) -mabi=$(ABI) -mcmodel=medany -Wall -Wextra \
 	-ffreestanding -fno-builtin -fno-pie -fno-stack-protector -msmall-data-limit=0
@@ -27,8 +27,8 @@ FDT_IMAGE       ?= $(LAYOUT_DIR)/device-tree.dtb
 LAYOUT_MK       ?= $(LAYOUT_DIR)/layout.mk
 LAYOUT_H_DIR    ?= $(LAYOUT_DIR)
 LAYOUT_PY       ?= $(CONFIG_DIR)scripts/layout.py
-GUEST_DIR       ?= $(CONFIG_DIR)guests/bare-metal
-GUEST_BUILD_DIR ?= $(GUEST_DIR)/build
+GUEST_DIR       ?= $(CONFIG_DIR)guest/bare-metal
+GUEST_BUILD_DIR ?= $(CONFIG_DIR)target/bare-metal
 GUEST_CFLAGS    ?= -I$(GUEST_DIR)/include -I$(LAYOUT_H_DIR)
 GUEST_ASFLAGS   ?= -I$(GUEST_DIR)
 GUEST_LIB       ?= $(GUEST_BUILD_DIR)/libbaremetal.a

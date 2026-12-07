@@ -16,7 +16,7 @@
 			tdomain: trusted-domain {
 				compatible = "opensbi,domain,instance";
 				possible-harts = <&cpu0>;
-				regions = <&tmem 0x3f>, <&tdevices 0x3f>;
+				regions = <&tmem 0x3f>, <&tdevices 0x1b>, <&tpci_cfg 0x1b>, <&tpci_io 0x1b>;
 				next-arg1 = <0x0 0x0>;
 				next-addr = <0x0 0x80800000>;
 				next-mode = <0x1>;
@@ -28,6 +28,27 @@
 			tdevices: tdevices {
 				compatible = "opensbi,domain,memregion";
 				base = <0x0 0x10000000>;
+				order = <12>;
+				mmio;
+			};
+
+			/*
+			 * The TVM attestation channel (tsm/src/devices.rs): the
+			 * pci-serial at 00:01.0, its ECAM config page and the page of
+			 * the PCI I/O window its BAR is set to. Only these two pages of
+			 * PCI; mmio, so they can never be converted to confidential
+			 * memory.
+			 */
+			tpci_cfg: tpci-cfg {
+				compatible = "opensbi,domain,memregion";
+				base = <0x0 0x30008000>;
+				order = <12>;
+				mmio;
+			};
+
+			tpci_io: tpci-io {
+				compatible = "opensbi,domain,memregion";
+				base = <0x0 0x03001000>;
 				order = <12>;
 				mmio;
 			};
@@ -62,7 +83,7 @@
 				compatible = "opensbi,domain,instance";
 				possible-harts = <&cpu0>;
 				boot-hart = <&cpu0>;
-				regions = <&umem 0x3f>, <&umem_high 0x3f>, <&uplic 0x3f>, <&udevices 0x3f>;
+				regions = <&umem 0x3f>, <&umem_high 0x3f>, <&uplic 0x1b>, <&udevices 0x1b>;
 				next-addr = <0x0 0x81000000>;
 				next-mode = <0x1>;
 				system-reset-allowed;
