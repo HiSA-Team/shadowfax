@@ -2,8 +2,8 @@
 	path = shadowfax/opensbi
 	url = https://github.com/riscv-software-src/opensbi
 [submodule "guests/linux/rv8-bench"]
-	path = guests/linux/rv8-bench
+	path = guest/linux/rv8-bench
 	url = https://github.com/larkmjc/rv8-bench.git
 [submodule "guests/bare-metal/embench-iot"]
-	path = guests/bare-metal/embench-iot
+	path = guest/bare-metal/embench-iot
 	url = https://github.com/embench/embench-iot.git

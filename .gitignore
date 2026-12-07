@@ -16,17 +16,20 @@
 !/.pre-commit-config.yaml
 !/common
 !/config.mk
+!/.cargo
 !/Cargo.lock
 !/Cargo.toml
 !/docs
 !/Dockerfile
-!/guests
+!/dummy-verifier
+!/guest
 !/LICENSE
 !/Makefile
 !/MULTIPLE_TSMS.md
 !/README.md
 !/SETUP.md
 !/DEBUG.md
+!/LINUX_TVM.md
 !/platform
 !/requirements.txt
 !/rust-toolchain.toml
@@ -34,6 +37,7 @@
 !/shadowfax
 !/test
 !/tsm
+!/verifier
 !/video
 
 # Experiments: keep the scientific results (CSV), the analysis scripts and the

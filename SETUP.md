@@ -213,40 +213,21 @@ SSH_FORWARD_PORT=2223 \
 ## Linux TVM guest
 
 The Linux TVM guest is a separate kernel running in VS-mode inside confidential memory managed by
-the TSM. Its source configurations live under `guests/linux/`, while its generated build outputs
-remain local:
+the TSM. You provide the kernel (`vmlinux`) and initramfs; `guest/linux/` holds tested reference
+configurations (`kernel.config` for Linux 7.1, `busybox.config` for BusyBox 1.38) and the guest
+device tree. The standalone TSM embeds, by default:
 
 ```text
-guests/linux/kernel.config
-guests/linux/busybox.config
-guests/linux/linux-tvm.dts
-
-linux/guest/vmlinux
-bin/linux-tvm-initramfs.cpio.gz
-bin/linux-tvm.dtb
+target/guest/linux/vmlinux
+target/linux-tvm.dtb
+target/linux-tvm-initramfs.cpio.gz
 ```
 
-Start the guest-kernel build from the committed configuration:
-
-```sh
-LINUX_SRC=/path/to/linux
-mkdir -p linux/guest
-cp guests/linux/kernel.config linux/guest/.config
-make -C "$LINUX_SRC" O="$PWD/linux/guest" ARCH=riscv \
-    CROSS_COMPILE=riscv64-unknown-linux-gnu- olddefconfig
-make -C "$LINUX_SRC" O="$PWD/linux/guest" ARCH=riscv \
-    CROSS_COMPILE=riscv64-unknown-linux-gnu- -j"$(nproc)" vmlinux
-```
-
-Unlike the firmware's RV64IMAC build, the current Linux TVM CPU description exposes F and D because
-the tested static userspace links RV64GC runtime libraries. The guest kernel therefore enables
-`CONFIG_FPU`. It also enables `CONFIG_POSIX_TIMERS`, which is required by BusyBox programs that use
-`alarm()` or `setitimer()`, including repeated `ping` requests.
-
-Build BusyBox, assemble the initramfs, compile and patch the TVM device tree, and boot the standalone
-TSM by following [`guests/linux/README.md`](guests/linux/README.md). The current minimal device tree
-provides one CPU, 64 MiB of guest RAM, and a UART. It does not provide the virtio networking and SSH
-environment described in the Linux host section above.
+Unlike the firmware's RV64IMAC build, the TVM CPU description exposes F and D, so the guest kernel
+must enable `CONFIG_FPU`. See [`guest/linux/README.md`](guest/linux/README.md) for the kernel
+requirements and how to boot it with `scripts/boot-linux-tvm.sh`. The guest has one CPU, 256 MiB of RAM and
+polled UARTs; it does not provide the virtio networking and SSH environment described in the Linux
+host section above.
 
 ## Docker
 

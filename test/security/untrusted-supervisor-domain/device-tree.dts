@@ -60,7 +60,7 @@
 		compatible = "opensbi,domain,instance";
 		possible-harts = <&cpu1>;
 		boot-hart = <&cpu1>;
-		regions = <&attacker_mem 0x3f>, <&coord_mem 0x3f>, <&tdevices 0x3f>;
+		regions = <&attacker_mem 0x3f>, <&coord_mem 0x3f>, <&tdevices 0x1b>;
 		next-arg1 = <0x0 0x0>;
 		next-addr = <0x0 0x82000000>;
 		next-mode = <0x1>;
@@ -68,8 +68,8 @@
 };
 
 &udomain {
-	regions = <&umem 0x3f>, <&umem_high 0x3f>, <&uplic 0x3f>,
-		  <&udevices 0x3f>, <&coord_mem 0x3f>;
+	regions = <&umem 0x3f>, <&umem_high 0x3f>, <&uplic 0x1b>,
+		  <&udevices 0x1b>, <&coord_mem 0x3f>;
 };
 
 &{/soc/plic@c000000} {

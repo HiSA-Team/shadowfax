@@ -87,9 +87,9 @@ endif
 ## all: build tsm, firmware, attestation payload, and platform DTB
 all: guests firmware build-info
 
-## guests: build bare-metal guests in guests/bare-metal/
+## guests: build bare-metal guests in guest/bare-metal/
 guests:
-	$(MAKE) -C guests/
+	$(MAKE) -C guest/
 
 ## firmware: builds the firmware, TSM, DICE input, and platform DTB
 firmware: opensbi-patch $(PRIVATE_KEY) $(DICE_PLATFORM_PRIVATE_KEY) \
@@ -115,9 +115,9 @@ tsm: $(TSM_SIG)
 
 ## tsm-standalone: build the TSM as a self-booting QEMU payload
 # Built into its own target directory so the `standalone` feature can never
-# reach the signed image that `firmware` stages.
+# reach the signed image that `firmware` stages. Not PIE: nothing relocates it.
 tsm-standalone:
-	RUSTFLAGS='$(TSM_RUSTFLAGS)' cargo -Z build-std=core,alloc build \
+	RUSTFLAGS='$(RUSTFLAGS)' cargo -Z build-std=core,alloc build \
 		--target $(TARGET_TRIPLET) --target-dir $(TSM_STANDALONE_DIR) \
 		-p tsm --features standalone $(CARGO_FLAGS)
 	@echo "standalone TSM: $(TSM_STANDALONE)"
@@ -219,8 +219,7 @@ $(LAUNCHER_CLEAN):
 ## clean: remove all build artifacts, including every launcher under test/
 clean: $(LAUNCHER_CLEAN)
 	cargo clean
-	$(MAKE) -C shadowfax/opensbi clean distclean
-	$(MAKE) -C guests clean
+	$(MAKE) -C guest clean
 
 ## help: display this help message
 help:

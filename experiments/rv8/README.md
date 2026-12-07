@@ -12,7 +12,7 @@ QEMU is pinned to host logical CPU 0.
 The guest kernel configuration enables futexes because the statically linked C++ `bigint` program
 uses them through libstdc++.
 
-Initialize submodules and build the guest Linux artifacts described in `guests/linux/README.md`, then
+Initialize submodules and build the guest Linux artifacts described in `guest/linux/README.md`, then
 run three repetitions with:
 
 ```sh

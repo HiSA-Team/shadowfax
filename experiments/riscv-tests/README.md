@@ -29,7 +29,7 @@ pair,mode,benchmark,run,cycles,instructions,ipc,status
 ```
 
 Linux measurements use `perf_event_open` with the legacy RISC-V PMU configured
-in `guests/linux/kernel.config`. This provides the same cycle and retired
+in `guest/linux/kernel.config`. This provides the same cycle and retired
 instruction events without exposing the SBI PMU extension to the TVM.
 
 The script does not calculate aggregates or standard deviations. Those should

@@ -1,0 +1,21 @@
+ ▗▄▄▖▗▖ ▗▖ ▗▄▖ ▗▄▄▄   ▗▄▖ ▗▖ ▗▖▗▄▄▄▖ ▗▄▖ ▗▖  ▗▖
+▐▌   ▐▌ ▐▌▐▌ ▐▌▐▌  █ ▐▌ ▐▌▐▌ ▐▌▐▌   ▐▌ ▐▌ ▝▚▞▘ 
+ ▝▀▚▖▐▛▀▜▌▐▛▀▜▌▐▌  █ ▐▌ ▐▌▐▌ ▐▌▐▛▀▀▘▐▛▀▜▌  ▐▌  
+▗▄▄▞▘▐▌ ▐▌▐▌ ▐▌▐▙▄▄▀ ▝▚▄▞▘▐▙█▟▌▐▌   ▐▌ ▐▌▗▞▘▝▚▖
+                                               
+                                               
+                                               
+Shadowfax Linux TVM
+
+Attest to the verifier on the second UART (/dev/ttyS1); prints the secret:
+  attestation-client attest                  # X25519 session key
+  attestation-client attest -k mlkem         # ML-KEM-768 (post-quantum)
+
+Test evidence without a verifier (local random challenge):
+  attestation-client request-evidence -o /tmp/evidence.cbor
+  attestation-client dump-evidence -i /tmp/evidence.cbor [--hexdump]
+
+Raw configfs-tsm (inblob = 64-byte challenge):
+  mkdir /sys/kernel/config/tsm/report/r0
+  dd if=/dev/urandom of=/sys/kernel/config/tsm/report/r0/inblob bs=64 count=1
+  attestation-client dump-evidence -i /sys/kernel/config/tsm/report/r0/outblob

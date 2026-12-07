@@ -55,7 +55,7 @@ LAUNCHER_DOMAIN     := RUNNER
 LAUNCHER_RAM_REGION := RUNNER_RAM
 GUEST_RAM_REGION    := GUEST_POOL
 
-include $(ROOT)/guests/bare-metal/launcher.mk
+include $(ROOT)/guest/bare-metal/launcher.mk
 ```
 
 These selectors use the exported spelling of the DTS node names, and

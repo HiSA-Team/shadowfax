@@ -7,9 +7,12 @@ default-members = [
 ]
 members = [
   "common",
+  "verifier",
+  "guest/linux/attestation-client",
   "shadowfax",
   "test/functional",
   "tsm",
+  "guest/linux/dummy-workload",
 ]
 
 [patch.crates-io]

@@ -8,7 +8,7 @@ use common::sbi::{
 use riscv::interrupt::Trap;
 
 use crate::{
-    gpt::{map_4k_leaf, read_guest_memory, write_guest_memory, PTE_A, PTE_D, PTE_R, PTE_W, PTE_X},
+    gpt::{read_guest_memory, write_guest_memory, PTE_A, PTE_D, PTE_R, PTE_W, PTE_X},
     h_extension::{csrs::htval, instruction::hfence_gvma_all, HvException},
     println,
 };
@@ -337,11 +337,6 @@ fn handle_page_fault(htval: usize, stval: usize) {
         hyper_exit_to_host(state_lock, tvmid);
     }
 
-    let (page_table_addr, page_table_size) = state
-        .hypervisor
-        .tvm(tvmid)
-        .map(|tvm| tvm.page_table())
-        .expect("running TVM disappeared");
 
     let lazy = match state.hypervisor.running_tvm_mut() {
         Some(tvm) => match tvm.lazy_state_mut() {
@@ -407,16 +402,14 @@ fn handle_page_fault(htval: usize, stval: usize) {
         );
     }
 
-    // Map the page into the Guest Page Table
-    // Retrieve the root PPN from HGATP to find the page table location
-    // Map with full permissions for now (R/W/X/U)
-    map_4k_leaf(
-        page_table_addr,
-        page_table_size,
-        gpa_page,
-        pa,
-        PTE_R | PTE_W | PTE_X | PTE_A | PTE_D,
-    );
+    // Map the page into the guest page table, with full permissions for now.
+    state
+        .hypervisor
+        .running_tvm_mut()
+        .expect("running TVM disappeared")
+        .page_table_mut()
+        .map_region(gpa_page, pa, 1, PTE_R | PTE_W | PTE_X | PTE_A | PTE_D)
+        .expect("lazy loading: guest page table full");
 
     // 6. Flush TLB so the CPU sees the new mapping immediately
     hfence_gvma_all();
@@ -433,8 +426,8 @@ fn handle_covg(fid: usize, args: &[usize; 6]) -> SbiRet {
 }
 
 fn handle_covg_get_evidence(
-    _pub_key_addr: usize,
-    _pub_key_size: usize,
+    pub_key_addr: usize,
+    pub_key_size: usize,
     challenge_addr: usize,
     cert_format: usize,
     cert_addr_out: usize,
@@ -442,13 +435,21 @@ fn handle_covg_get_evidence(
 ) -> SbiRet {
     // The existing guest ABI uses zero for the CBOR format. Keep that
     // compatibility behavior and reject all other formats.
-    if cert_format != 0 {
+    // The key is opaque and optional (size 0): Linux binds its key by hash
+    // inside the challenge instead. A page fits any post-quantum KEM key.
+    if cert_format != 0 || pub_key_size > PAGE_SIZE {
         return SbiRet { a0: -1, a1: 0 };
     }
 
     let hgatp_val = crate::h_extension::csrs::hgatp::read().bits();
     let root_pt = ((hgatp_val & 0xFF_FFFF_FFFF_F) << 12) as usize;
 
+    let mut pubkey = alloc::vec![0u8; pub_key_size];
+    if pub_key_size > 0 && read_guest_memory(root_pt, pub_key_addr, &mut pubkey).is_err() {
+        return SbiRet { a0: -1, a1: 0 }; // Fault or Boundary Error
+    }
+
+    // CoVE challenge data is 64 bytes.
     let mut challenge = [0u8; 64];
     if read_guest_memory(root_pt, challenge_addr, &mut challenge).is_err() {
         return SbiRet { a0: -1, a1: 0 }; // Fault or Boundary Error
@@ -466,7 +467,7 @@ fn handle_covg_get_evidence(
             None => return SbiRet { a0: -1, a1: 0 },
         };
 
-        let evidence = tvm.get_evidence(&challenge);
+        let evidence = tvm.get_evidence(&pubkey, &challenge);
         match evidence.to_bytes() {
             Ok(encoded) => encoded,
             Err(error) => {

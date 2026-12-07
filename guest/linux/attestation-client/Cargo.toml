@@ -1,0 +1,9 @@
+[package]
+name = "attestation-client"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+common = { path = "../../../common/", features = ["std", "keys"] }
+libc = "0.2.174"

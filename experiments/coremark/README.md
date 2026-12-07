@@ -10,7 +10,7 @@ scripts/run-coremark.sh 3
 ```
 
 Raw serial logs and `results.csv` are written under a timestamped directory in
-`experiments/coremark/`. Every environment executes 30,000 iterations.
+`experiments/coremark/`. Every environment executes 60,000 iterations (override with `ITERATIONS`); CoreMark rejects runs shorter than 10 s.
 
 The same Linux executable, kernel, and generated initramfs are used for native
 Linux and TVM Linux. The executable is installed as `/opt/coremark`, and its

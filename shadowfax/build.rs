@@ -30,10 +30,15 @@ fn main() {
         let cross_compile =
             env::var("RV_PREFIX").unwrap_or("riscv64-unknown-linux-gnu-".to_string());
 
+        // Build out of tree, in the workspace target/ directory.
+        let opensbi_build = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
+            .join("../target/opensbi");
+
         let status = std::process::Command::new("make")
             .args([
                 "-C",
                 &opensbi_path.to_string_lossy(),
+                &format!("O={}", opensbi_build.display()),
                 &format!("PLATFORM={}", &platform),
                 &format!("CROSS_COMPILE={}", cross_compile),
             ])
@@ -44,8 +49,8 @@ fn main() {
         }
 
         let linkerscript_path = PathBuf::from(LINKERSCRIPT_PATH).canonicalize().unwrap();
-        let libopensbi_path = opensbi_path
-            .join(format!("build/platform/{}/lib", &platform))
+        let libopensbi_path = opensbi_build
+            .join(format!("platform/{}/lib", &platform))
             .canonicalize()
             .unwrap();
 

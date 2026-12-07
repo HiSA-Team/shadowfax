@@ -1,0 +1,29 @@
+/dts-v1/;
+
+/include/ "platform/generic/base.dtsi"
+/include/ "platform/generic/default-domains.dtsi"
+
+/*
+ * A Linux TVM needs 256 MiB of confidential RAM (guest/linux/linux-tvm.dts),
+ * so the host gets a 1 GiB region: the guest pool at its start, then the
+ * kernel, DTB and initramfs QEMU loads for the launcher (LINUX_* in the
+ * Makefile). The memory node ends past the region: QEMU places the DTB at
+ * the top of RAM.
+ */
+&{/memory@80000000} {
+	reg = <0x00 0x80000000 0x00 0x82000000>;
+};
+
+&umem_high {
+	base = <0x0 0xc0000000>;
+	order = <30>;
+};
+
+/* Room for the launcher and its page directory; the host FDT moves up. */
+&umem {
+	order = <24>;
+};
+
+&{/chosen/shadowfax} {
+	host-fdt = <0x0 0x81ff0000>;
+};

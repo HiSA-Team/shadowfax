@@ -12,11 +12,12 @@ case $PROFILE in
     release) CARGO_PROFILE=(--release) ;;
     *) echo "PROFILE must be debug or release, got: $PROFILE" >&2; exit 2 ;;
 esac
-ITERATIONS=30000
-COREMARK="$ROOT/guests/bare-metal/coremark"
-BASE_INITRD="$ROOT/bin/linux-tvm-initramfs.cpio.gz"
-KERNEL_IMAGE="$ROOT/linux/guest/arch/riscv/boot/Image"
-KERNEL_ELF="$ROOT/linux/guest/vmlinux"
+# CoreMark only validates runs of at least 10 s; 60000 keeps every environment above that.
+ITERATIONS=${ITERATIONS:-60000}
+COREMARK="$ROOT/guest/bare-metal/coremark"
+BASE_INITRD=${BASE_INITRD:-"$ROOT/target/linux-tvm-initramfs.cpio.gz"}
+KERNEL_IMAGE=${KERNEL_IMAGE:-"$ROOT/target/guest/linux/arch/riscv/boot/Image"}
+KERNEL_ELF=${KERNEL_ELF:-"$ROOT/target/guest/linux/vmlinux"}
 WORK=$(mktemp -d /tmp/shadowfax-coremark.XXXXXX)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -37,7 +38,7 @@ make -s -C "$COREMARK" PORT_DIR=riscv RV_PREFIX=riscv64-unknown-elf- \
 echo "Building Linux CoreMark"
 make -s -C "$COREMARK" PORT_DIR=linux CC=riscv64-unknown-linux-gnu-gcc \
     OPATH="$WORK/linux/" ITERATIONS=$ITERATIONS \
-    XCFLAGS='-static -march=rv64imafdc -mabi=lp64 -DSEED_METHOD=SEED_VOLATILE' link \
+    XCFLAGS="-static -march=rv64gc -mabi=lp64d -DSEED_METHOD=SEED_VOLATILE" link \
     >"$OUT/logs/linux-build.log" 2>&1
 
 touch "$WORK/empty"
@@ -45,12 +46,14 @@ TSM_GUEST_ELF="$WORK/s-mode/coremark.bin" \
     TSM_GUEST_DTB="$WORK/empty" TSM_GUEST_INITRD="$WORK/empty" \
     RUSTFLAGS='-C target-feature=+h' \
     cargo build --quiet --manifest-path "$ROOT/Cargo.toml" --target "$TARGET" \
+    --target-dir "$ROOT/target/standalone" \
     -p tsm "${CARGO_PROFILE[@]}" --features standalone >"$OUT/logs/tsm-build.log" 2>&1
 
 echo 'pair,mode,run,total_ticks,tick_hz,benchmark_seconds,iterations,iterations_per_second,verification_status' >"$OUT/results.csv"
 
-for mode in m-mode s-mode-tvm; do
-    for run in $(seq 1 "$RUNS"); do
+# Alternate the two modes so that host drift affects both alike.
+for run in $(seq 1 "$RUNS"); do
+    for mode in m-mode s-mode-tvm; do
         echo "[$mode] run $run/$RUNS"
         log="$OUT/logs/$mode-$run.log"
 
@@ -59,7 +62,7 @@ for mode in m-mode s-mode-tvm; do
                 -monitor none -no-reboot -bios "$WORK/m-mode/coremark.bin" >"$log" 2>&1
         else
             taskset -c 0 qemu-system-riscv64 -M virt -m 1G -smp 1 -nographic \
-                -monitor none -no-reboot -kernel "$ROOT/target/$TARGET/$PROFILE/tsm" >"$log" 2>&1
+                -monitor none -no-reboot -kernel "$ROOT/target/standalone/$TARGET/$PROFILE/tsm" >"$log" 2>&1
         fi
 
         tr -d '\r' <"$log" >"$WORK/result.log"
@@ -77,6 +80,8 @@ done
     cd "$WORK/rootfs"
     gzip -dc "$BASE_INITRD" | cpio -idmu --quiet
 )
+# Shared TVM init (BusyBox init, rcS, motd) on top of the user's base rootfs.
+cp -a "$ROOT/guest/linux/rootfs/." "$WORK/rootfs/"
 mkdir -p "$WORK/rootfs/opt"
 cp "$WORK/linux/coremark.exe" "$WORK/rootfs/opt/coremark"
 cat >"$WORK/rootfs/etc/init.d/coremark" <<EOF
@@ -131,23 +136,25 @@ NATIVE_VALID=$(tr -d '\r' <"$NATIVE_LOG" | grep -c '^COREMARK_RESULT,.*0$' || tr
 tr -d '\r' <"$NATIVE_LOG" | sed -n 's/^COREMARK_RESULT,//p' >>"$OUT/results.csv"
 
 TVM_DTB="$WORK/linux-tvm.dtb"
-dtc -q -I dts -O dtb -o "$TVM_DTB" "$ROOT/guests/linux/linux-tvm.dts"
+dtc -q -I dts -O dtb -o "$TVM_DTB" "$ROOT/guest/linux/linux-tvm.dts"
 INITRD_START=$((0x01000000))
 INITRD_END=$((INITRD_START + $(stat -c %s "$INITRD")))
 fdtput -t x "$TVM_DTB" /chosen linux,initrd-start 0 "0x$(printf '%x' "$INITRD_START")"
 fdtput -t x "$TVM_DTB" /chosen linux,initrd-end 0 "0x$(printf '%x' "$INITRD_END")"
-fdtput -t s "$TVM_DTB" /chosen bootargs 'earlycon=uart8250,mmio,0x18000000 console=ttyS0,115200 coremark.mode=linux-tvm'
+fdtput -t s "$TVM_DTB" /chosen bootargs 'earlycon=uart8250,mmio,0x40000000 console=ttyS0,115200 coremark.mode=linux-tvm'
 
 echo "Embedding Linux CoreMark TVM"
 TSM_GUEST_ELF="$KERNEL_ELF" TSM_GUEST_DTB="$TVM_DTB" \
     TSM_GUEST_INITRD="$INITRD" RUSTFLAGS='-C target-feature=+h' \
     cargo build --quiet --manifest-path "$ROOT/Cargo.toml" --target "$TARGET" \
+    --target-dir "$ROOT/target/standalone" \
     -p tsm "${CARGO_PROFILE[@]}" --features standalone >"$OUT/logs/linux-tsm-build.log" 2>&1
 
 TVM_LOG="$OUT/logs/linux-tvm.log"
 echo "[linux-tvm] $RUNS run(s)"
 taskset -c 0 qemu-system-riscv64 -M virt -m 1G -smp 1 -nographic \
-    -monitor none -no-reboot -kernel "$ROOT/target/$TARGET/$PROFILE/tsm" \
+    -monitor none -no-reboot -kernel "$ROOT/target/standalone/$TARGET/$PROFILE/tsm" \
+    -device pci-serial,chardev=net0 -chardev null,id=net0 \
     2>&1 | tee "$TVM_LOG" | sed -u -n 's/\r$//; /^COREMARK_RUN,/p; /^COREMARK_RESULT,/p'
 
 TVM_RESULTS=$(tr -d '\r' <"$TVM_LOG" | grep -c '^COREMARK_RESULT,' || true)

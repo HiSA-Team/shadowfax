@@ -1,0 +1,8 @@
+#!/bin/sh
+# A bare BusyBox base initramfs has only bin/, sbin/ and usr/.
+mkdir -p /proc /sys /dev /tmp
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t configfs configfs /sys/kernel/config
+cat /etc/motd

@@ -33,7 +33,7 @@
 	tdomain_secondary: trusted-domain-secondary {
 		compatible = "opensbi,domain,instance";
 		possible-harts = <&cpu0>;
-		regions = <&tmem_secondary 0x3f>, <&tdevices 0x3f>;
+		regions = <&tmem_secondary 0x3f>, <&tdevices 0x1b>, <&tpci_cfg 0x1b>, <&tpci_io 0x1b>;
 		next-arg1 = <0x0 0x0>;
 		next-addr = <0x0 0x82000000>;
 		next-mode = <0x1>;

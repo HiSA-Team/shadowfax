@@ -18,6 +18,27 @@ pub(crate) fn initialize_and_return(boot_info: usize) -> ! {
     }
 }
 
+/// Standalone has no Shadowfax to hand over a context: derive it here, as
+/// Shadowfax would, from the platform DICE package embedded at build time
+/// (see build.rs). Nothing measures a standalone TSM, so its measurement is
+/// all zeros. Without a package, the context (and the evidence) is empty.
+#[cfg(feature = "standalone")]
+fn standalone_context() -> TsmAttestationContext {
+    use common::attestation::{DiceLayer, PlatformAttestationContext};
+    static DICE_PACKAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dice.bin"));
+
+    if DICE_PACKAGE.is_empty() {
+        return TsmAttestationContext::default();
+    }
+    PlatformAttestationContext::init_from_addr(DICE_PACKAGE.as_ptr() as usize)
+        .compute_next(&[0; TSM_MEASUREMENT_SIZE])
+}
+
+#[cfg(not(feature = "standalone"))]
+fn standalone_context() -> TsmAttestationContext {
+    unreachable!("only standalone TSMs boot without a context")
+}
+
 /// A zero address is used only by the standalone test workload.
 pub(crate) fn initialize(addr: usize) -> Result<(), (isize, isize)> {
     let mut state = crate::STATE.lock();
@@ -32,7 +53,7 @@ pub(crate) fn initialize(addr: usize) -> Result<(), (isize, isize)> {
             .init(heap_start as *mut u8, heap_end - heap_start);
     }
     let context = if addr == 0 && cfg!(feature = "standalone") {
-        TsmAttestationContext::default()
+        standalone_context()
     } else {
         if addr == 0 {
             return Err((-3, BOOT_INVALID_INFO));

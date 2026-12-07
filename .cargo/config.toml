@@ -1,0 +1,6 @@
+# Linux userspace for the TVM (guest/linux/attestation-client): static, so it
+# runs from the busybox initramfs without shared libraries. musl because Rust
+# ships its libc.a and crt objects: rust-lld links it, no RISC-V gcc needed.
+[target.riscv64gc-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-self-contained=yes"]

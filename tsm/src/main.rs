@@ -21,12 +21,14 @@ use crate::{constants::TVM_MAX_VCPUS, hyper::HypervisorState};
 
 mod boot;
 mod constants;
+mod devices;
 mod gpt;
 mod h_extension;
 mod hyper;
 mod log;
 #[cfg(feature = "standalone")]
 mod standalone;
+mod pci;
 mod trap;
 
 extern crate alloc;
