@@ -51,8 +51,9 @@ TSM_GUEST_ELF="$WORK/s-mode/coremark.bin" \
 
 echo 'pair,mode,run,total_ticks,tick_hz,benchmark_seconds,iterations,iterations_per_second,verification_status' >"$OUT/results.csv"
 
-for mode in m-mode s-mode-tvm; do
-    for run in $(seq 1 "$RUNS"); do
+# Alternate the two modes so that host drift affects both alike.
+for run in $(seq 1 "$RUNS"); do
+    for mode in m-mode s-mode-tvm; do
         echo "[$mode] run $run/$RUNS"
         log="$OUT/logs/$mode-$run.log"
 
