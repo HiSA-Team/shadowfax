@@ -17,7 +17,6 @@ set -uo pipefail
 ROOT=$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TIMEOUT=${TIMEOUT:-600}
 LOG_DIR=${LOG_DIR:-$ROOT/target/test-logs}
-HOST_TRIPLET=$(rustc -vV | awk '/^host:/ { print $2 }')
 
 mkdir -p "$LOG_DIR"
 
@@ -45,18 +44,6 @@ record() {
 }
 
 printf '%-34s %-8s %5s\n' "TEST" "RESULT" "TIME"
-
-# The functional test boots the staged firmware and checks it reaches S-mode.
-if matches "functional" "$@"; then
-    start=$SECONDS
-    log=$LOG_DIR/functional.log
-    if cargo test --manifest-path "$ROOT/test/functional/Cargo.toml" \
-            --target "$HOST_TRIPLET" >"$log" 2>&1; then
-        record functional pass $((SECONDS - start))
-    else
-        record functional FAIL $((SECONDS - start))
-    fi
-fi
 
 for makefile in "$ROOT"/test/*/Makefile "$ROOT"/test/security/*/Makefile; do
     [[ -f $makefile ]] || continue

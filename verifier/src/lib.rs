@@ -145,7 +145,11 @@ fn appraise(
 
     verify_cose_signature(&evidence.tvm, &tsm_key).map_err(|_| BadSignature)?;
     let tvm = att::claims(&evidence.tvm).map_err(|_| MalformedEvidence)?;
-    if att::nonce(&tvm).map(Vec::as_slice) != Some(&challenge(nonce, tvm_key)) {
+    let expected = challenge(nonce, tvm_key);
+    if att::nonce(&tvm).map(Vec::as_slice) != Some(&expected) {
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        log::debug!("challenge expected: {}", hex(&expected));
+        log::debug!("challenge in token: {}", att::nonce(&tvm).map_or("<none>".into(), |n| hex(n)));
         return Err(BadChallenge);
     }
 

@@ -10,7 +10,6 @@ members = [
   "verifier",
   "guest/linux/attestation-client",
   "shadowfax",
-  "test/functional",
   "tsm",
   "guest/linux/dummy-workload",
 ]

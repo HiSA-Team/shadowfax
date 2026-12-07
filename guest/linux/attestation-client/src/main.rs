@@ -154,6 +154,7 @@ fn attest(port: File, report_id: &str, key_algorithm: KeyAlgorithm, timeline: bo
 }
 
 /// The `time` CSR (10 MHz on QEMU virt).
+#[inline(always)]
 fn time() -> u64 {
     let ticks: u64;
     // SAFETY: rdtime only reads a counter.
