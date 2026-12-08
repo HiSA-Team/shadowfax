@@ -140,6 +140,10 @@ The `standalone` feature is needed because, normally, the TSM behaves like a `tr
 cooperating with the untrusted domain through the firmware. A standalone TSM embeds the guest and
 the platform DICE package at build time, so its evidence carries the full chain.
 
+To create the Linux TVM through the full stack instead (a bare-metal CoVE-H host in the untrusted
+domain, the firmware and a measured TSM), use `make -C test/linux-tvm run`; the lifecycle and
+attestation-latency experiments boot this way.
+
 ## Status
 
 Implemented:
@@ -151,7 +155,9 @@ Implemented:
 - DICE layered attestation: platform, TSM and TVM tokens (COSE_Sign1, Ed25519) in one CBOR
   evidence.
 - Bare-metal TVMs launched by a bare-metal CoVE host, including the attestation guest.
-- Linux 7.1 as a TVM on the standalone TSM, with a configfs-tsm provider for `GET_EVIDENCE`.
+- Linux 7.1 as a TVM, created through CoVE-H by a bare-metal host in the untrusted domain
+  (`test/linux-tvm`) or embedded in the standalone TSM, with a configfs-tsm provider for
+  `GET_EVIDENCE`.
 - Remote attestation with secret release: `attestation-client` in the TVM, `verifier` on the host,
   serial transport. The key is bound by hash in the 64-byte challenge, the session key is X25519 or
   ML-KEM-768, and the secret is sealed with AES-256-GCM.
@@ -160,9 +166,8 @@ Implemented:
 
 Not implemented, or limited:
 
-- Linux TVMs run only on the standalone TSM. A Linux host creating a Linux TVM through Shadowfax
-  (CoVE-H from the untrusted domain) is not wired up, so the TSM itself is not measured in that
-  setup (`tsm` measurement all zeros).
+- The host that creates TVMs is a bare-metal launcher: there is no Linux host (KVM/VMM) issuing
+  CoVE-H calls yet. The standalone TSM is not measured (`tsm` measurement all zeros).
 - CoVE-I and interrupt virtualization: the Linux TVM has no PLIC and polls its UARTs.
 - No virtio or network in TVMs: the verifier is reached over a second UART only.
 - Evidence signatures are Ed25519; only the session key exchange is post-quantum (ML-KEM).
