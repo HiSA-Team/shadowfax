@@ -31,8 +31,8 @@ fn main() {
             env::var("RV_PREFIX").unwrap_or("riscv64-unknown-linux-gnu-".to_string());
 
         // Build out of tree, in the workspace target/ directory.
-        let opensbi_build = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
-            .join("../target/opensbi");
+        let opensbi_build =
+            PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../target/opensbi");
 
         let status = std::process::Command::new("make")
             .args([

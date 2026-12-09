@@ -247,6 +247,15 @@ impl State {
         if !self.domain_owns_ram_range(owner_id, base_address, size) {
             return Err(anyhow::anyhow!("range is outside caller RAM"));
         }
+        /* Shared RAM stays in other domains' PMP maps, so it cannot be donated. */
+        if self
+            .domains
+            .iter()
+            .flat_map(|domain| &domain.memory_regions)
+            .any(|region| region.shared && region.overlaps(base_address, end))
+        {
+            return Err(anyhow::anyhow!("range overlaps shared memory"));
+        }
 
         let overlaps = |other_base: usize, other_pages: usize| {
             let other_end =
@@ -522,6 +531,11 @@ impl State {
         Err(anyhow::anyhow!("no ticket available for memory allocation"))
     }
 
+    /* Look at a pending transaction without changing it. */
+    pub fn pending_borrow(&self, ticket: usize) -> Option<&Borrow> {
+        self.pending_memory_allocations.get(ticket)?.as_ref()
+    }
+
     /*
      * Confirm a transaction only when it is returned by the same owner/TSM
      * pair that created it, and as the same kind of operation. The caller
@@ -636,6 +650,7 @@ pub fn init(fdt_addr: usize, boot_hartid: usize) -> Result<usize, anyhow::Error>
             base_address: 0,
             order: usize::BITS,
             mmio: false,
+            shared: false,
             permissions: 0x3f,
         }])
         .map_err(|_| anyhow::anyhow!("cannot create root memory domain region"))?,

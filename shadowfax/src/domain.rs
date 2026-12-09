@@ -52,7 +52,22 @@ pub struct MemoryRegion {
     pub base_address: usize,
     pub order: u32,
     pub mmio: bool,
+    /* Declared `shadowfax,shared`: other domains may map it, so it is never converted. */
+    pub shared: bool,
     pub permissions: u8,
+}
+
+impl MemoryRegion {
+    pub fn end(&self) -> usize {
+        1usize
+            .checked_shl(self.order)
+            .and_then(|size| self.base_address.checked_add(size))
+            .unwrap_or(usize::MAX)
+    }
+
+    pub fn overlaps(&self, base: usize, end: usize) -> bool {
+        base < self.end() && self.base_address < end
+    }
 }
 
 #[derive(Clone)]

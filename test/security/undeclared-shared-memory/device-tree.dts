@@ -1,0 +1,21 @@
+/dts-v1/;
+
+/include/ "platform/generic/base.dtsi"
+/include/ "platform/generic/default-domains.dtsi"
+
+/*
+ * A second untrusted domain maps the host's guest RAM (umem-high) without
+ * the region being marked shadowfax,shared. Shadowfax must refuse to boot:
+ * otherwise the host could donate those pages to the TSM while the intruder
+ * keeps them in its PMP map.
+ */
+&{/chosen/opensbi-domains} {
+	intruder: intruder-domain {
+		compatible = "opensbi,domain,instance";
+		possible-harts = <&cpu0>;
+		regions = <&umem_high 0x3f>, <&udevices 0x1b>;
+		next-arg1 = <0x0 0x0>;
+		next-addr = <0x0 0x81800000>;
+		next-mode = <0x1>;
+	};
+};
