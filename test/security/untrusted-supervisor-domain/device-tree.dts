@@ -54,6 +54,7 @@
 		compatible = "opensbi,domain,memregion";
 		base = <0x0 0x82800000>;
 		order = <12>;
+		shadowfax,shared;
 	};
 
 	attacker_domain: attacker-domain {

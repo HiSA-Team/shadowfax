@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 common = { path = "../common/", features = ["std", "keys"] }
+env_logger = "0.11.12"
 log = "0.4.35"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.2.3"

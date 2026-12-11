@@ -234,45 +234,44 @@ extern "C" fn covh_handler(fid: usize) -> usize {
                 /*
                  * Borrow the domain only for this operation.
                  */
+                if state.domains[dst_id]
+                    .memory_regions
+                    .push(MemoryRegion {
+                        base_address,
+                        order,
+                        mmio: false,
+                        shared: false,
+                        permissions: 0x3f,
+                    })
+                    .is_err()
                 {
-                    let domain = &mut state.domains[dst_id];
-
-                    domain
-                        .memory_regions
-                        .push(MemoryRegion {
-                            base_address,
-                            order,
-                            mmio: false,
-                            permissions: 0x3f,
-                        })
-                        .unwrap();
+                    return unsafe { return_error(base_ctx, -1) };
                 }
             }
             SBI_COVH_CONVERT_PAGES => {
                 let base_address = unsafe { (*domain_ctx).regs[10] };
                 let num_pages = unsafe { (*domain_ctx).regs[11] };
 
-                // Base address must be page aligned, we cannot exceed number of available pmp
-                // registers
                 if state
                     .validate_convert_range(src_id, base_address, num_pages)
                     .is_err()
+                    || !transfer_fits(state, src_id, dst_id, base_address, num_pages)
                 {
                     return unsafe { return_error(base_ctx, -1) };
                 }
 
-                let ticket = state
-                    .request_borrow(Borrow {
-                        kind: BorrowKind::Convert,
-                        block: PhysicalMemory {
-                            base_address,
-                            num_pages,
-                            owner_id: src_id,
-                            tsm_id: dst_id,
-                            tvm_id: None,
-                        },
-                    })
-                    .unwrap();
+                let Ok(ticket) = state.request_borrow(Borrow {
+                    kind: BorrowKind::Convert,
+                    block: PhysicalMemory {
+                        base_address,
+                        num_pages,
+                        owner_id: src_id,
+                        tsm_id: dst_id,
+                        tvm_id: None,
+                    },
+                }) else {
+                    return unsafe { return_error(base_ctx, -1) };
+                };
 
                 /* Store the ticket in a6 register */
                 unsafe {
@@ -287,22 +286,23 @@ extern "C" fn covh_handler(fid: usize) -> usize {
                 if state
                     .validate_reclaim_range(src_id, dst_id, base_address, num_pages)
                     .is_err()
+                    || !transfer_fits(state, dst_id, src_id, base_address, num_pages)
                 {
                     return unsafe { return_error(base_ctx, -1) };
                 }
 
-                let ticket = state
-                    .request_borrow(Borrow {
-                        kind: BorrowKind::Reclaim,
-                        block: PhysicalMemory {
-                            base_address,
-                            num_pages,
-                            owner_id: src_id,
-                            tsm_id: dst_id,
-                            tvm_id: None,
-                        },
-                    })
-                    .unwrap();
+                let Ok(ticket) = state.request_borrow(Borrow {
+                    kind: BorrowKind::Reclaim,
+                    block: PhysicalMemory {
+                        base_address,
+                        num_pages,
+                        owner_id: src_id,
+                        tsm_id: dst_id,
+                        tvm_id: None,
+                    },
+                }) else {
+                    return unsafe { return_error(base_ctx, -1) };
+                };
 
                 /* Store the ticket in a6 register */
                 unsafe {
@@ -458,95 +458,24 @@ extern "C" fn covh_handler(fid: usize) -> usize {
                     state.release_tvm(src_id, call_a0, zeroize);
                 }
             }
-            SBI_COVH_CONVERT_PAGES => {
-                /* Confirm the borrow */
+            SBI_COVH_CONVERT_PAGES | SBI_COVH_RECLAIM_PAGES => {
+                /* Confirm or drop the borrow. dst_id owns the memory, src_id is the TSM. */
                 let a6 = unsafe { (*scratch_ctx).regs[16] };
                 let ticket = (a6 & (0x3FF << 16)) >> 16;
-                if success {
-                    match state.take_borrow(ticket, dst_id, src_id, BorrowKind::Convert) {
-                        Ok(PhysicalMemory {
-                            base_address,
-                            num_pages,
-                            ..
-                        }) => {
-                            let order = (num_pages * COVH_DEFAULT_PAGE_SIZE).trailing_zeros();
-                            /* Remove the region from the dst domain (aka the untrusted) */
-                            let domain = &mut state.domains[dst_id];
-
-                            domain.memory_regions = compute_new_regions(
-                                &domain.memory_regions,
-                                base_address,
-                                base_address + num_pages * PAGE_SIZE,
-                            )
-                            .unwrap();
-
-                            /* Add the region to the src domain (aka the tsm)*/
-                            let tsm = &mut state.domains[src_id];
-                            tsm.memory_regions
-                                .push(MemoryRegion {
-                                    base_address,
-                                    order,
-                                    mmio: false,
-                                    permissions: 0x3f,
-                                })
-                                .unwrap();
-                            /* Zero out the memory region */
-                            zeroize(base_address, num_pages);
-                        }
-                        Err(_) => unsafe {
-                            let domain_ctx = state.domains[dst_id].context_addr as *mut Context;
-                            (*domain_ctx).regs[10] = -1isize as usize;
-                            (*domain_ctx).regs[11] = 0;
-                        },
-                    }
+                let (kind, from, to) = if fid == SBI_COVH_CONVERT_PAGES {
+                    (BorrowKind::Convert, dst_id, src_id)
                 } else {
+                    (BorrowKind::Reclaim, src_id, dst_id)
+                };
+                if !success {
                     let _ = state.cancel_borrow(ticket, dst_id, src_id);
-                }
-            }
-
-            SBI_COVH_RECLAIM_PAGES => {
-                /* Confirm the borrow */
-                let a6 = unsafe { (*scratch_ctx).regs[16] };
-                let ticket = (a6 & (0x3FF << 16)) >> 16;
-                if success {
-                    match state.take_borrow(ticket, dst_id, src_id, BorrowKind::Reclaim) {
-                        Ok(PhysicalMemory {
-                            base_address,
-                            num_pages,
-                            ..
-                        }) => {
-                            let order = (num_pages * COVH_DEFAULT_PAGE_SIZE).trailing_zeros();
-                            /* Remove the region from the src domain (aka the tsm ) */
-                            let tsm = &mut state.domains[src_id];
-
-                            tsm.memory_regions = compute_new_regions(
-                                &tsm.memory_regions,
-                                base_address,
-                                base_address + num_pages * PAGE_SIZE,
-                            )
-                            .unwrap();
-
-                            /* Add the region to the dst (aka the untrusted domain)*/
-                            let tsm = &mut state.domains[dst_id];
-                            tsm.memory_regions
-                                .push(MemoryRegion {
-                                    base_address,
-                                    order,
-                                    mmio: false,
-                                    permissions: 0x3f,
-                                })
-                                .unwrap();
-                            /* Zero out the memory block */
-                            zeroize(base_address, num_pages);
-                        }
-                        Err(_) => unsafe {
-                            let domain_ctx = state.domains[dst_id].context_addr as *mut Context;
-                            (*domain_ctx).regs[10] = -1isize as usize;
-                            (*domain_ctx).regs[11] = 0;
-                        },
+                } else if commit_transfer(state, ticket, dst_id, src_id, kind, from, to).is_none() {
+                    let _ = state.cancel_borrow(ticket, dst_id, src_id);
+                    unsafe {
+                        let domain_ctx = state.domains[dst_id].context_addr as *mut Context;
+                        (*domain_ctx).regs[10] = -1isize as usize;
+                        (*domain_ctx).regs[11] = 0;
                     }
-                } else {
-                    let _ = state.cancel_borrow(ticket, dst_id, src_id);
                 }
             }
             SBI_COVH_FINALIZE_TVM => {
@@ -860,6 +789,57 @@ fn write_pmpcfg(index: usize, val: usize) {
     }
 }
 
+/*
+ * Moving [base, base + num_pages) from `from` to `to` must fit both PMP maps.
+ * Phase one checks this so the TSM never accepts memory the commit cannot
+ * hand over. The range was validated as a naturally aligned power of two.
+ * Region lists are not passed by value: these run on the small TEE stack.
+ */
+fn transfer_fits(state: &State, from: usize, to: usize, base: usize, num_pages: usize) -> bool {
+    let end = base + num_pages * PAGE_SIZE;
+    !state.domains[to].memory_regions.is_full()
+        && compute_new_regions(&state.domains[from].memory_regions, base, end).is_ok()
+}
+
+/*
+ * Second phase of a convert or reclaim. Everything that can fail runs before
+ * the first change, so a failure leaves committed state untouched.
+ */
+fn commit_transfer(
+    state: &mut State,
+    ticket: usize,
+    owner_id: usize,
+    tsm_id: usize,
+    kind: BorrowKind,
+    from: usize,
+    to: usize,
+) -> Option<()> {
+    let block = &state.pending_borrow(ticket)?.block;
+    let (base_address, num_pages) = (block.base_address, block.num_pages);
+    let size = num_pages * PAGE_SIZE;
+    if state.domains[to].memory_regions.is_full() {
+        return None;
+    }
+    let remaining = compute_new_regions(
+        &state.domains[from].memory_regions,
+        base_address,
+        base_address + size,
+    )
+    .ok()?;
+    state.take_borrow(ticket, owner_id, tsm_id, kind).ok()?;
+
+    state.domains[from].memory_regions = remaining;
+    let _ = state.domains[to].memory_regions.push(MemoryRegion {
+        base_address,
+        order: size.trailing_zeros(),
+        mmio: false,
+        shared: false,
+        permissions: 0x3f,
+    });
+    zeroize(base_address, num_pages);
+    Some(())
+}
+
 /* Remove the given memory range from Domain region list. It addresses overlapping before and after.
  * If a region contains the target start and target end it will be split into 2 regions
  * */
@@ -890,6 +870,7 @@ fn compute_new_regions(
                 region_start,
                 before_end,
                 region.mmio,
+                region.shared,
                 region.permissions,
             )?;
         }
@@ -902,6 +883,7 @@ fn compute_new_regions(
                 after_start,
                 region_end,
                 region.mmio,
+                region.shared,
                 region.permissions,
             )?;
         }
@@ -914,6 +896,7 @@ fn add_region_range(
     mut start: usize,
     end: usize,
     mmio: bool,
+    shared: bool,
     permissions: u8,
 ) -> anyhow::Result<()> {
     while start < end {
@@ -932,6 +915,7 @@ fn add_region_range(
                 base_address: start,
                 order: order as u32,
                 mmio,
+                shared,
                 permissions,
             })
             .map_err(|_| anyhow::anyhow!("cannot push memory region"))?;

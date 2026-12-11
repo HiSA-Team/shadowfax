@@ -108,6 +108,15 @@ int main(void)
     if (stolen)
         fail("attacker operated on another domain's TVM or pages", -1);
 
+    /*
+     * The coordination page is RAM this domain owns but shares with the
+     * attacker (shadowfax,shared). Donating it would leave confidential
+     * pages in the attacker's PMP map, so the TSM-driver must refuse.
+     */
+    if (covh_call(COVH_CONVERT_PAGES, (uintptr_t)coord, 1, 0, 0, 0, 0).error == 0)
+        fail("converted a page shared with another domain", -1);
+    puts("[HOST] blocked: convert a page shared with another domain\n");
+
     puts("[HOST] PASS: another domain could not touch the host TVM or its pages\n");
     shutdown();
 }

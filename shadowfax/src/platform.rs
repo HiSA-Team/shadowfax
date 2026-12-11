@@ -177,6 +177,7 @@ impl PlatformConfig {
                 }
             }
         }
+        check_ram_sharing(&parsed)?;
         let domains = parsed.into_iter().map(|(_, config)| config).collect();
         Ok(Self {
             dice_input_addr,
@@ -290,6 +291,33 @@ fn read_optional_range_property(
         base: base as usize,
         size: size as usize,
     }))
+}
+
+/*
+ * RAM belongs to one domain unless both sides mark it `shadowfax,shared`, and
+ * a TSM never shares RAM. MMIO is shared by design and never converted.
+ */
+fn check_ram_sharing(parsed: &[(FdtNode<'_>, DomainConfig)]) -> anyhow::Result<()> {
+    fn ram(config: &DomainConfig) -> impl Iterator<Item = &MemoryRegion> {
+        config.memory_regions.iter().filter(|region| !region.mmio)
+    }
+    for (index, (_, a)) in parsed.iter().enumerate() {
+        if !matches!(a.tsm_source, TsmSource::None) && ram(a).any(|r| r.shared) {
+            bail!("TSM domain {} declares shared RAM", a.name);
+        }
+        for (_, b) in &parsed[index + 1..] {
+            if ram(a).any(|r| {
+                ram(b).any(|s| r.overlaps(s.base_address, s.end()) && !(r.shared && s.shared))
+            }) {
+                bail!(
+                    "domains {} and {} overlap without shadowfax,shared",
+                    a.name,
+                    b.name
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 fn contains(outer: AddressRange, inner: AddressRange) -> bool {
@@ -417,6 +445,7 @@ fn read_regions(
                 base_address: read_u64_property(&region, "base")? as usize,
                 order,
                 mmio: region.get_property("mmio").is_ok(),
+                shared: region.get_property("shadowfax,shared").is_ok(),
                 permissions: permissions & 0x3f,
             })
             .map_err(|_| anyhow::anyhow!("cannot push memory region"))?;

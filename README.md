@@ -76,7 +76,7 @@ linker scripts, C headers and QEMU flags read those instead of re-deriving anyth
 - `guest/linux/`: Linux TVM kernel, BusyBox, and device-tree source configurations, the CoVE guest
   driver patch, the shared TVM init, and `attestation-client`.
 - `experiments/`: benchmark results (rv8, CoreMark, embench, TVM creation latency, Linux TVM lifecycle).
-- `test/`: standalone launchers, functional tests, GDB scripts, and security scenarios.
+- `test/`: standalone launchers, GDB scripts, and security scenarios.
 - `scripts/`: host setup, DICE tooling, `layout.py`, the Linux/QEMU launchers, and benchmark runners.
 - `target/`: all generated output. `target/artifacts/` holds the firmware, TSM image and
   signature, and DICE input; `target/platform/<name>/` holds the compiled device tree and the
@@ -198,8 +198,8 @@ The root Makefile stages artifacts; it does not run them. Every QEMU invocation 
   built from `Domain`/`Step`/`Runner`, which addresses they need, and how to write your own.
 - [MULTIPLE_TSMS.md](MULTIPLE_TSMS.md): running a separate TSM per trusted supervisor domain.
 
-`make test` builds the firmware and runs every scenario that boots QEMU and shuts itself down,
-including the functional boot test; `scripts/run-tests.sh <pattern>` runs a subset. Logs land in
+`make test` builds the firmware and runs every scenario that boots QEMU and shuts itself down;
+`scripts/run-tests.sh <pattern>` runs a subset. Logs land in
 `target/test-logs/`.
 
 ## Contributing and references

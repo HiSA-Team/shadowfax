@@ -18,13 +18,10 @@ struct Args {
     /// (shadowfax/keys/root_of_trust_pub.bin).
     #[arg(short, long)]
     uds_public_key: PathBuf,
-
-    /// Turn debugging information on
-    #[arg(short, long, action = clap::ArgAction::Count)]
-    verbose: u8,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = Args::parse();
 
     let database: Database = toml::from_str(&std::fs::read_to_string(&args.database_path)?)?;
